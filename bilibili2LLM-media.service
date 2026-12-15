@@ -1,0 +1,44 @@
+[Unit]
+Description=bilibili2LLM isolated media worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vision-media
+Group=vision-api
+SupplementaryGroups=vision-media
+WorkingDirectory=/opt/bilibili2LLM
+EnvironmentFile=-/etc/vision/gemini.env
+ExecStart=/opt/bilibili2LLM/.venv/bin/python -B worker.py
+Restart=always
+RestartSec=3
+StateDirectory=vision-media
+StateDirectoryMode=0700
+RuntimeDirectory=vision-media
+RuntimeDirectoryMode=0750
+CacheDirectory=vision-media
+CacheDirectoryMode=0700
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=550M
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10 127.0.0.0/8 ::1/128
+IPAddressAllow=127.0.0.53/32 127.0.0.1/32
+InaccessiblePaths=-/var/lib/vision-api
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1600M
+CPUQuota=220%
+TasksMax=128
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

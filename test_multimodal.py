@@ -1,0 +1,135 @@
+"""Run separately. OAuth state and the MCP application live in a temporary directory."""
+import base64
+import hashlib
+import io
+import json
+import os
+import secrets
+import sqlite3
+from functools import partial
+import subprocess
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs,urlsplit
+
+import imageio_ffmpeg
+from starlette.testclient import TestClient
+
+
+class MediaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        if "auth" in sys.modules:
+            raise unittest.SkipTest("run test_multimodal separately")
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.env=patch.dict(os.environ,STATE_DIRECTORY=cls.tmp.name,
+                           B2L_HOST="media.example.test", B2L_OWNER="test-owner",
+                           BILIBILI2LLM_GEMINI_CLI="1",VISION_GEMINI="1")
+        cls.env.start()
+        # TestClient runs ASGI on its own thread, unlike the production process.
+        with patch("sqlite3.connect",partial(sqlite3.connect,check_same_thread=False)):
+            import server,auth,media
+        cls.server,cls.auth,cls.media=server,auth,media
+        cls.client=TestClient(server.app,base_url=auth.ISS,follow_redirects=False)
+        cls.client.__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None,None,None)
+        cls.auth.DB.close()
+        cls.server.library.db.close()
+        cls.env.stop()
+        cls.tmp.cleanup()
+
+    def test_clients(self):
+        a=self.auth
+        c=self.client
+        cfg=json.loads(Path("gemini-mcp.example.json").read_text())["mcpServers"]["bilibili2LLM"]["oauth"]
+        verifier=secrets.token_urlsafe(48)
+        params=dict(client_id=cfg["clientId"],redirect_uri=cfg["redirectUri"],resource=a.AUD,
+                    response_type="code",state="test",scope="video:read",code_challenge_method="S256",
+                    code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="))
+        for extra in (dict(redirect_uri=a.REDIR),dict(scope="video:read memory:write"),dict(client_id=a.CLIENT)):
+            self.assertEqual(c.get("/authorize",params=params|extra).status_code,400)
+        def grant():
+            response=c.get("/authorize",params=params)
+            self.assertIn("Gemini CLI",response.text)
+            with patch.object(a,"PasswordHasher") as hasher,patch.dict(os.environ,VISION_HASH="temporary"):
+                hasher.return_value.verify.return_value=True
+                r=c.post("/consent",data=dict(user="test-owner",password="test",csrf=response.cookies["__Host-vision"]),
+                         headers={"Origin":a.ISS})
+            self.assertEqual(r.status_code,303)
+            location=r.headers["location"]
+            self.assertTrue(location.startswith(a.GEMINI_REDIRECT+"?"))
+            return dict(client_id=a.GEMINI_CLIENT,redirect_uri=a.GEMINI_REDIRECT,resource=a.AUD,
+                        grant_type="authorization_code",code_verifier=verifier,
+                        code=parse_qs(urlsplit(location).query)["code"][0])
+        self.assertEqual(c.post("/token",data=grant()|dict(client_id=a.CLIENT,redirect_uri=a.REDIR)).status_code,400)
+        token=c.post("/token",data=grant()).json()
+        refresh=dict(client_id=a.GEMINI_CLIENT,grant_type="refresh_token",refresh_token=token["refresh_token"])
+        renewed=c.post("/token",data=refresh).json()
+        self.assertEqual(c.post("/token",data=refresh).status_code,400)
+        headers={"Authorization":"Bearer "+renewed["access_token"],"Accept":"application/json, text/event-stream"}
+        def rpc(method,**params):
+            response=c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method=method,params=params))
+            return response.json()["result"]
+        catalog={t["name"]:t["inputSchema"] for t in rpc("tools/list")["tools"]}
+        self.assertEqual(set(catalog),self.server.GEMINI_TOOLS)
+        self.assertIn("bv",catalog["analyze_bilibili"]["properties"])
+        self.assertIn("end",catalog["read_bilibili_media"]["properties"])
+        import httpx
+        with patch.object(self.server,"fetch_worker",return_value=httpx.Response(429)) as worker:
+            result=rpc("tools/call",name="read_bilibili_media",arguments=dict(bv="BV18sGgzFEz1",start=4,end=10))
+            self.assertTrue(result["isError"])
+            self.assertEqual(json.loads(result["content"][0]["text"])["retry_after_ms"],3000)
+            job=worker.call_args.args[0]
+            self.assertEqual((job["video"],job["seconds"]),("BV18sGgzFEz1",6))
+            for args in [dict(video="BV18sGgzFEz1",bv="BV18sGgzFEz1"),dict(bv="bad"),
+                         dict(bv="BV18sGgzFEz1",start=2,end=6,seconds=4)]:
+                self.assertTrue(rpc("tools/call",name="read_bilibili_media",arguments=args)["isError"])
+            worker.assert_awaited_once()
+        for name in ("my_bilibili","watch_video","gemini_bilibili","edit_memory","read_bilibili_media"):
+            self.assertTrue(rpc("tools/call",name=name,arguments={})["isError"])
+        self.assertEqual(c.post("/token",data=refresh|dict(client_id=a.CLIENT,refresh_token=renewed["refresh_token"])).status_code,400)
+        with patch.dict(a.CLIENTS,{a.CLIENT:a.REDIR},clear=True):
+            self.assertEqual(c.get("/authorize",params=params).status_code,400)
+            self.assertEqual(c.post("/mcp",headers=headers,json={}).status_code,401)
+
+    def test_audio_and_frames(self):
+        import media
+        root=Path(self.tmp.name)
+        cmd=[imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-f","lavfi","-i"]
+        subprocess.run(cmd+["sine=frequency=440:duration=3","-c:a","aac","-f","mp4",str(root/"audio")],check=True)
+        subprocess.run(cmd+["color=blue:size=320x240:duration=3","-c:v","libx264","-f","mp4",str(root/"video")],check=True)
+        info=dict(title="sample",duration=3,formats=[dict(protocol="https",height=240,width=320,fps=25),
+                                                    dict(protocol="https",vcodec="none")])
+        job=dict(video="BV1GJ411x7h7",mode="media",start=.5,end=7200,seconds=2,frames=16,
+                 width=320,layout="single",fps=10,subtitles="none",community="none")
+        def process(mode):
+            with patch.object(media,"cache_dir",return_value=root),patch.object(media,"cached_json",return_value=info):
+                return media.process(job|dict(media=mode),root)
+        av=process("av")
+        self.assertEqual(av["range"],[.5,2.1])
+        self.assertEqual(av["next_start"],2.1)
+        self.assertEqual(av["frame_times"],[round(.5+n/10,1) for n in range(16)])
+        with wave.open(io.BytesIO(base64.b64decode(av["wav"]))) as wav:
+            self.assertEqual((wav.getframerate(),wav.getnframes()),(24000,38400))
+        self.assertNotIn("wav",process("frames"))
+        self.assertIn(b"ftyp",base64.b64decode(process("mp4")["mp4"])[:16])
+        self.assertEqual(process("metadata")["source_fps"],25)
+        info["subtitles"]={"zh":[{"data":json.dumps({"body":[{"from":1.22,"to":2,"content":"test"}]})}]}
+        job.update(sampling="adaptive",subtitles="platform",fps=0,frames=3)
+        adaptive=process("av")
+        self.assertEqual(adaptive["audio_range"],[.5,2.5])
+        self.assertEqual(len(adaptive["frame_times"]),3)
+        self.assertIn(1.4,adaptive["frame_times"])
+        self.assertEqual(adaptive["adaptive"]["caption_boundaries"],1)
+        self.assertNotIn("subtitle",adaptive)
+        self.assertNotIn("next_start",adaptive)
+        with patch.object(media,"_gemini_clip",side_effect=AssertionError):
+            (root/"video").unlink()
+            self.assertEqual(process("audio")["frames"],[])

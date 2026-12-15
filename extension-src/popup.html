@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>bilibili2LLM</title>
+<style>
+body{width:310px;margin:0;padding:20px;background:#111926;color:#edf5fc;font:14px/1.6 system-ui}
+h1{font-size:19px;margin:0 0 8px}p{color:#aabbd0;font-size:12px}input,button{box-sizing:border-box;width:100%;padding:10px;border:0;border-radius:8px;margin:4px 0;background:#243348;color:white;font:inherit}
+button{cursor:pointer}button:hover{filter:brightness(1.2)}#start,#pair{background:#82e8cc;color:#0d2530;font-weight:600}#disconnect{color:#ffb5ad}#state{color:#82e8cc}#detail{color:#cfdbe8;font-size:12px;margin:2px 0 6px;word-break:break-word}#msg{color:#ffd58d}
+</style>
+<h1>bilibili2LLM · 共同观看</h1><div id="state"></div><div id="detail" hidden></div>
+<section id="setup" hidden><p>输入一次性配对码，仅授权本浏览器向你的服务器发送播放状态。</p>
+<input id="code" type="password" placeholder="一次性配对码" autocomplete="off"><button id="pair">配对浏览器</button></section>
+<section id="actions" hidden>
+<p>开启后，仅此标签页内的 B 站视频（含稍后再看/播放列表）进度、倍速与状态会发送到 mcp.example.invalid。暂停后最长保留 30 分钟。</p>
+<button id="start">授权并同步当前标签页</button><button id="frame">单独分享当前视频画面一次 (Alt+Shift+S)</button><button id="copy" hidden>复制当前时间码给 ChatGPT</button>
+<p>只发送视频像素，不截取整页。画面可读取 5 分钟。不会控制播放。</p>
+<button id="pause">暂停同步并清空轨迹</button><button id="disconnect">断开并撤销设备</button></section>
+<div id="msg" role="status"></div><script src="popup.js"></script></html>

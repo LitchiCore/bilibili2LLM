@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "bilibili2LLM": {
+      "httpUrl": "https://mcp.example.invalid/mcp",
+      "timeout": 90000,
+      "trust": false,
+      "oauth": {
+        "enabled": true,
+        "clientId": "bilibili2LLM-gemini-cli",
+        "authorizationUrl": "https://mcp.example.invalid/authorize",
+        "tokenUrl": "https://mcp.example.invalid/token",
+        "redirectUri": "http://localhost:18766/oauth/callback",
+        "scopes": ["video:read"]
+      }
+    }
+  }
+}

@@ -1,0 +1,101 @@
+# 部署 bilibili2LLM
+
+一个实例对应一位使用者。MCP 客户端可以读取授权范围内的结果，包括个人列表和观察记录。请只向自己信任的客户端授权。请勿把实例当作公共解析接口。
+
+## 1. 准备环境
+
+完整安装以 Ubuntu 26.04、systemd、Python 3.14、uv、curl、tar、bzip2、NVIDIA 驱动及 CUDA 12 运行时和 cuBLAS 为目标。服务器需要访问 B 站、GitHub 和 Hugging Face。参考环境使用 RTX 3070。安装脚本会下载多个模型，请预留磁盘空间和网络流量。未验证纯 CPU 安装。
+
+从可信源码目录执行，避免直接在 `/opt/bilibili2LLM` 内运行。先阅读 [install.sh](install.sh)、[deploy.sh](deploy.sh) 和三个模型安装脚本。确保 root 的 PATH 中可以找到 uv。
+
+```bash
+cp site.env.example site.env
+# 用编辑器填写自有域名和单用户登录名，再校验配置
+python3 site_config.py site.env
+sudo bash install.sh
+```
+
+`site.env` 只接受下面两个键。域名为小写 DNS 主机名，不带协议、端口或路径。示例中的保留域名会被校验器拒绝。
+
+```dotenv
+B2L_HOST=mcp.example.invalid
+B2L_OWNER=owner
+```
+
+首次安装会把配置复制到 `/etc/vision/site.env`，后续安装保留该文件。修改时直接编辑服务器上的副本，运行 `sudo python3 site_config.py /etc/vision/site.env` 后重启 API。更改身份或域名前先用 admin.py revoke 撤销旧凭据，修改后重新连接。
+
+安装脚本创建无登录的服务用户，按三个依赖锁安装，注册 systemd 单元并启用开机自启。FFmpeg 由 imageio-ffmpeg 提供。内部用户、路径和变量保留 vision 前缀以兼容已有数据。
+
+## 2. 设置密码并连接客户端
+
+首次安装生成独立密码及 Argon2 哈希。使用 `sudo cat /etc/vision/owner` 在私密终端查看初始密码，保存到密码管理器后移除引导副本。也可在安装目录运行 `sudo .venv/bin/python admin.py password` 更改密码并移除引导副本。不要复用 SSH、B 站或客户端账号的密码。
+
+将自有域名通过 HTTPS 反向代理或 Cloudflare Tunnel 转发至 `http://127.0.0.1:18765`。代理整个域名，保留原 Host，并由可信代理设置 X-Forwarded-Proto。不要缓存 OAuth 或 MCP 响应，也不要记录请求体、查询参数和身份头。API 仅监听回环地址，媒体服务通过 Unix 套接字通信。限流及排队按单进程设计。
+
+```bash
+# 将下方占位符换成自己的域名
+BASE=https://mcp.example.invalid
+curl -fsS "$BASE/.well-known/oauth-authorization-server"
+curl -i "$BASE/mcp"  # 未携带令牌应返回 401
+```
+
+在支持自定义 MCP 的 ChatGPT 客户端填写 `https://你的域名/mcp`，选择 OAuth 和 CIMD。在自己的域名核对授权范围并使用 B2L_OWNER 和独立密码登录。只读用 video:read，主动编辑记忆和建立索引另需 memory:write。更新工具参数后在客户端刷新工具。客户端必须匹配 [auth.py](auth.py) 中配置的身份和回调。
+
+## 3. 可选的 B 站登录与共同观看
+
+公开内容可先尝试匿名读取。个人列表和部分媒体需要本人有权使用的账号。在 Windows 安装 Python、Tk、Pillow 和 OpenSSH，事先通过正常 SSH 登录核实服务器主机密钥、配置 SSH 别名和密钥登录。
+
+```powershell
+pythonw login.pyw my-ssh-alias
+```
+
+登录窗口临时请求远程 sudo 密码。确认目标主机后用 B 站 App 扫码，登录完成后会话写入服务器 `/var/lib/vision-media/session`。凭据过期时重新登录。设备配对和浏览器扩展另见 [共同观看](WATCH.md)。
+
+## 授权和边界
+
+- OAuthLib 授权码流程，固定 ChatGPT CIMD 和精确回调 https://chatgpt.com/connector_platform_oauth_redirect ，S256 PKCE、state、iss、单次防伪表单、同源检查及 Secure/HttpOnly Cookie。无注册、动态注册或任意回调。只接受本服务资源，必须含 video:read，可选 memory:write。发现地址为 /.well-known/oauth-authorization-server、/.well-known/oauth-protected-resource 和 /.well-known/oauth-protected-resource/mcp。无有效令牌的 /mcp 返回 401 与 WWW-Authenticate。
+- 授权码 90 秒、访问令牌 15 分钟、刷新令牌每次更新后有效 30 天。SQLite 记录令牌摘要与发行者、受众、用户、客户端和范围。旧刷新令牌不能再次使用。所有授权由本机管理员集中撤销。服务不提供公开用户管理。连接了本人账号的客户端可以读取本人 B 站会话可访问的视频，请勿共享登录或将插件授权给他人。
+- 每分钟全局 8 次登录提交、各 40 次授权和令牌请求、180 次已认证 MCP 请求。工具调用另按每分钟轻量 90 次、媒体 60 次分别计数。轻量池并行 3 个，重媒体串行且最多 8 个排队，最多 20 个不同任务，等待上限 20 秒。相同媒体工作请求合并，跟随者返回 stats.coalesced。遇到限流可按 retry_after_ms 等待。工作进程上限 75 秒，视频最长 2 小时，单条视频流最多 180 MB，音频 48 MB。完整流下载会使长视频即使只看短片段也可能超限。网络、版权、地区、账号和 B 站风控可能影响结果。
+- 限制输入域名、重构 URL、限制 DNS 实际连接结果为公网、限定 443/8082、下载禁止自动重定向、FFmpeg 仅使用本地 MOV/MP4 输入。systemd 进一步限制私网、文件系统、能力、CPU 和内存。/var/cache/vision-media 按 BV、分 P 和会话版本隔离，包含选择的原始视频流（优先约 720p）、音频流、JPEG、平台数据、转写和请求结果。文件复用期 30 分钟，清理目标 2 GB，任务前后及空闲每两分钟检查；活跃写入会短时超过目标。观察历史与笔记独立保存在持久库。
+
+## Gemini CLI 作为 MCP 客户端
+
+预留配置默认关闭。需要时在 /etc/vision/features.env 增加独立一行 `BILIBILI2LLM_GEMINI_CLI=1` 并重启 bilibili2LLM-api。先将样例中的三处 `mcp.example.invalid` 替换为自己的域名，再将 [配置样例](gemini-mcp.example.json) 中的 mcpServers 条目合并到个人 ~/.gemini/settings.json。启动 Gemini CLI 后用 `/mcp auth bilibili2LLM` 在本机浏览器登录，回调固定为 http://localhost:18766/oauth/callback 。客户端需支持 S256 PKCE、resource 和固定回调。关闭开关并重启可立即拒绝该客户端的凭据。
+
+该客户端仅可用 video:read，服务端限定为站内搜索、指定视频的媒体与分析、评论回复和帮助共 10 个工具。个人列表、共同观看、记忆管理和云端代分析均不开放。用户向 Gemini 提交的工具结果受客户端数据与计费设置约束。另有独立的可选 Gemini 云端分析后端，见下文。[Gemini CLI MCP 文档](https://geminicli.com/docs/tools/mcp-server/)
+
+## 本地语音识别
+
+使用 Systran/faster-whisper-large-v3 的完整 FP16 权重，固定模型版本及 SHA-256 见 install-gpu.sh。推理依赖在 .gpu，cuDNN 9 随 gpu.lock 安装。bilibili2LLM-asr.socket 只接受本地 Unix 连接，按需启动 bilibili2LLM-asr@.service，单实例上限 52 秒，接收 16 kHz 单声道 PCM。推理进程断网，不读取 B 站会话和 OAuth 数据。模型加载和解码均在本机，推理使用 CUDA，结束自动释放显存。显卡故障返回 failed，可缩短片段重试，不会转发给 Gemini。平台轨道与本地推理均可能出错。更新工具定义后在 ChatGPT 设置的插件管理页刷新工具。
+
+## 可选 Gemini 云端分析后端
+
+仅在管理员配置启用后注册 `gemini_bilibili(video, start, seconds=30, focus="", include_video=True)`。该工具按需将 3–60 秒低码率小体积 MP4（或 MP3 音频 + 静帧）发送给 Google Gemini，专攻静态截图与文字转写无法传达的语气、唱腔、BGM 氛围、音效与音画卡点。不要为不应外传的视频启用。使用前核对 Google 项目的地区、模型可用性、数据政策和费用。
+
+1. 将 gemini.env.example 复制为 /etc/vision/gemini.env，root:root，0600。设置 `GEMINI_API_KEY`、可用的 `GEMINI_MODEL`、`GEMINI_DAILY_CALLS` 及可选 `GEMINI_PROXY`（仅允许 `http://127.0.0.1:<port>` 本地代理）。另建 /etc/vision/features.env，内容为 `VISION_GEMINI=1`。密钥不放在 features.env。
+2. 重启两项服务并刷新 ChatGPT 工具列表。仅显式使用 `gemini_bilibili` 会请求云端。UTC 每日默认 0 次，最高 50 次，失败请求也占次数，每次输出最多 4096 tokens。次数限制无法保证具体货币额度，请同时配置供应商预算提醒。关闭时将开关和次数设为 0，重启两项服务。
+3. 未配置 `GEMINI_PROXY` 时直连指定 Google API 域名；配置 `GEMINI_PROXY` 时仅在 `gemini.describe()` 调用期间允许连接该本机回环代理端口，B 站流量始终保持直连与公网 DNS 校验。
+
+## 运维与回滚
+
+以下命令在安装完成后于服务器上执行。
+
+```sh
+cd /opt/bilibili2LLM
+systemctl status bilibili2LLM-api bilibili2LLM-media bilibili2LLM-asr.socket
+sudo journalctl -u bilibili2LLM-api -u bilibili2LLM-media -n 60 --no-pager
+.venv/bin/python -m unittest -v test_security test_vision
+sudo -u vision-media env VISION_GPU_TEST=1 .venv/bin/python -B -m unittest -v test_vision
+sudo .venv/bin/python check.py --public --media --adaptive
+```
+
+check.py 交互输入独立密码，真实调用 B 站并执行两次授权。不要频繁运行以免触发全局限流。日志不应记录请求体、Cookie、原始授权 URL 或令牌。故障时按顺序检查 DNS、发现端点、MCP 401、systemd、工作进程权限及 B 站会话。502 优先查隧道和本地端口。403 检查同源、登录表单是否过期。429 等待一个限流窗口。
+
+运行 `sudo .venv/bin/python admin.py` 后接单个动作。password 交互修改密码并撤销全部授权，请同步更新私密笔记。revoke 撤销所有会话，需重新连接。clear 清除结果缓存。logout 清除本地 B 站会话和缓存，如需在平台撤销请同时管理 B 站登录设备。这些操作会短暂重启对应服务。
+
+回滚版本时还原旧源码和 requirements.lock 再安装。完整下线仅移除本应用对应的反向代理路由及子域名 DNS，随后执行 `sudo systemctl disable --now bilibili2LLM-api bilibili2LLM-media bilibili2LLM-asr.socket bilibili2LLM-sense.socket`。切勿停用共用 cloudflared。密钥、会话、令牌数据库和缓存均不得提交仓库。
+
+
+## 时间轴与续看
+
+参见 [ChatGPT 手册](GUIDE.md) 的 timeline 章节。video_timeline、video_coverage 和 watch_next 沿用 video:read。服务启动时自动创建 library.sqlite 的 chat_resume 表，按会话、BV 和分 P 保存最近 2048 个位置。优先读取请求元数据 openai/conversationId 或 openai/session 的摘要，缺失时由客户端回传 continuation.cursor。旧账号级游标不再使用。忘记视频时级联删除。旧记录不反推续看位置。采集使用原有媒体工作进程，默认不触发，不使用 Gemini。

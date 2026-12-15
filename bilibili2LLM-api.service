@@ -1,0 +1,40 @@
+[Unit]
+Description=bilibili2LLM OAuth and MCP
+After=network-online.target bilibili2LLM-media.service
+Wants=network-online.target bilibili2LLM-media.service
+
+[Service]
+User=vision-api
+Group=vision-api
+WorkingDirectory=/opt/bilibili2LLM
+ExecStart=/opt/bilibili2LLM/.venv/bin/python -B server.py
+Restart=always
+RestartSec=3
+StateDirectory=vision-api
+StateDirectoryMode=0700
+EnvironmentFile=/etc/vision/site.env
+EnvironmentFile=/etc/vision/auth.env
+EnvironmentFile=-/etc/vision/features.env
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/var/lib/vision-media
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=64
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

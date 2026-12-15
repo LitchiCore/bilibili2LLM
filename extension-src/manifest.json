@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "bilibili2LLM · 共同观看",
+  "version": "1.2.0",
+  "description": "只同步你选择的哔哩哔哩视频标签页。画面必须单独点击或按快捷键分享。",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://mcp.example.invalid/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "bilibili2LLM"
+  },
+  "commands": {
+    "share-frame": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "一键分享当前视频画面给 ChatGPT"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.bilibili.com/video/*",
+        "https://www.bilibili.com/list/*"
+      ],
+      "js": [
+        "player.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

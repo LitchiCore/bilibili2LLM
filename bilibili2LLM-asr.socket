@@ -1,0 +1,14 @@
+[Unit]
+Description=bilibili2LLM local CUDA speech recognition socket
+
+[Socket]
+ListenStream=/run/vision-asr.sock
+SocketMode=0660
+SocketUser=vision-asr
+SocketGroup=vision-media
+Accept=yes
+MaxConnections=1
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

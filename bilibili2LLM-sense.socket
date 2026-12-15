@@ -1,0 +1,14 @@
+[Unit]
+Description=bilibili2LLM local CUDA OCR and acoustics socket
+
+[Socket]
+ListenStream=/run/vision-sense.sock
+SocketMode=0660
+SocketUser=vision-asr
+SocketGroup=vision-media
+Accept=yes
+MaxConnections=1
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target
