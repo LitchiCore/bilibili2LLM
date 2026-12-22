@@ -38,7 +38,9 @@ read_bilibili_media(video="BV18sGgzFEz1",start=10,seconds=6,fps=2) 返回 12 张
 
 想完整听一段话并节约图片，可用 read_bilibili_media(video="BV18sGgzFEz1",media="av",start=60,seconds=30,sampling="adaptive",max_frames=16)。按镜头、运动、可用字幕起点、画面下部变化和声音突变选点，忽略 fps，保留至多 30 秒连续原声。画面变化无法证明字幕改变。检查 adaptive.fallback。
 
-ChatGPT 网页端首选 av 同时听声看图。若 MP4 只显示资源对象，改用 av。按 range 和 audio_range 核对范围。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。支持内嵌视频时 mp4 可取 4 fps 短片。检查实际收到的音频和图片块，包括 content_items。只看到文字时可改用字幕、audio_features 或 analyze_bilibili，避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。
+可解码文件时，用 media="mp4",fps=24,width=1280,seconds=4 看快速动作。每页最多 12 秒、3 MB，默认 4 FPS、最长边 480。width 为 160–1920 的偶数，等比缩小。fps 为 1–60。核对 source_fps、frame_count 和实际尺寸，重复帧不会补出细节。收到资源后先确认能解码，不能解码就用 av。
+
+ChatGPT 网页端首选 av 同时听声看图。若 MP4 只显示资源对象，改用 av。按 range 和 audio_range 核对范围。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。检查实际收到的音频和图片块，包括 content_items。只看到文字时可改用字幕、audio_features 或 analyze_bilibili，避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。
 
 ## timeline · 统一时间轴、续看与覆盖缺口
 

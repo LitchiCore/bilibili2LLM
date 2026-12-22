@@ -93,6 +93,15 @@ class MediaTest(unittest.TestCase):
                          dict(bv="BV18sGgzFEz1",start=2,end=6,seconds=4)]:
                 self.assertTrue(rpc("tools/call",name="read_bilibili_media",arguments=args)["isError"])
             worker.assert_awaited_once()
+            self.assertEqual(job["fps"],2)
+            for args,expected in [({},(4,480)),(dict(fps=24,width=1280),(24,1280)),(dict(fps=60,width=1920),(60,1920))]:
+                rpc("tools/call",name="read_bilibili_media",arguments=dict(bv="BV18sGgzFEz1",media="mp4",**args))
+                req=worker.call_args.args[0]
+                self.assertEqual((req["fps"],req["width"]),expected)
+            for args in [dict(media="mp4",fps=.5),dict(media="mp4",width=721),
+                         dict(media="mp4",fps=61),dict(media="frames",width=1920),dict(media="av",fps=60)]:
+                self.assertTrue(rpc("tools/call",name="read_bilibili_media",arguments=dict(bv="BV18sGgzFEz1",**args))["isError"])
+            self.assertEqual(worker.await_count,4)
         for name in ("my_bilibili","bilibili_home","propose_interaction","gemini_bilibili","edit_memory","read_bilibili_media"):
             self.assertTrue(rpc("tools/call",name=name,arguments={})["isError"])
         self.assertEqual(c.post("/token",data=refresh|dict(client_id=a.CLIENT,refresh_token=renewed["refresh_token"])).status_code,400)
@@ -223,7 +232,23 @@ class MediaTest(unittest.TestCase):
         self.assertNotIn("next_start",capped)
         self.assertEqual(process("frames")["next_start"],.7)
         job.update(full_audio=False,frames=16)
-        self.assertIn(b"ftyp",base64.b64decode(process("mp4")["mp4"])[:16])
+        for fps,edge,size in [(4,480,(320,240)),(24,256,(256,192)),(60,1920,(320,240))]:
+            job.update(fps=fps,width=edge,frames=1)
+            clip=process("mp4")
+            raw=base64.b64decode(clip["mp4"])
+            self.assertIn(b"ftyp",raw[:16])
+            self.assertEqual((clip["width"],clip["height"]),size)
+            self.assertEqual((clip["fps"],clip["source_fps"],clip["frame_count"]),(fps,25,2*fps))
+            self.assertEqual("fps_note" in clip,fps>25)
+            self.assertEqual(len(raw),clip["mp4_bytes"])
+            result=subprocess.run([cmd[0],"-v","error","-xerror","-i","pipe:0","-map","0:v","-map","0:a",
+                                  "-progress","pipe:1","-f","null","-"],input=raw,stdout=subprocess.PIPE,check=True)
+            self.assertIn(f"frame={fps*2}".encode(),result.stdout.splitlines())
+        with patch.object(media,"MP4_LIMIT",20000):
+            with self.assertRaisesRegex(media.Problem,"clip_limit"):
+                process("mp4")
+        self.assertFalse(list(root.glob("gclip-*.mp4")))
+        job.update(width=320,frames=16,fps=10)
         self.assertEqual(process("metadata")["source_fps"],25)
         info["subtitles"]={"zh":[{"data":json.dumps({"body":[{"from":1.22,"to":2,"content":"test"}]})}]}
         job.update(sampling="adaptive",subtitles="platform",fps=0,frames=3)

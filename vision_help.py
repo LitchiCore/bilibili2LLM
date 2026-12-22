@@ -6,7 +6,8 @@ CHAPTERS={
 "media":("原声、连续画面与音画同步","""read_bilibili_media(video="BV18sGgzFEz1",start=10,seconds=6,fps=2) 返回带原片时间的 JPEG 和同段 WAV。听语气、笑声、唱腔可选 media="audio"，动作细节选 frames，音画卡点选 av。支持 preset="glance"/"casual"/"immersive"/"study"/"forensic" 自动选采样（手动参数优先）；immersive 附带分散弹幕与平台字幕，study 保留平台字幕。
 av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。
 也可用 preset="immersive" 或 sampling="adaptive",seconds=30,max_frames=16，按镜头、运动、字幕起点、画面下部变化和声音突变/起音选点。
-ChatGPT 网页端首选 av 同时听声看图；MP4 若只显示资源对象改用 av。按 range/audio_range 核对范围，按 next_start 续取。只看到文字时避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。"""),
+可解码文件时，用 media="mp4",fps=24,width=1280,seconds=4 看快速动作。每页最多 12 秒、3 MB，默认 4 FPS、最长边 480。width 为 160–1920 的偶数，等比缩小。fps 为 1–60。核对 source_fps、frame_count 和实际尺寸，重复帧不会补出细节。收到资源后先确认能解码，不能解码就用 av。
+ChatGPT 网页端可用 av 同时听声看图。按 range/audio_range 核对范围，按 next_start 续取。只看到文字时避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。"""),
 "timeline":("统一时间轴、续看与覆盖缺口","""想核对某句台词、反应和画面是否同时发生，可用 video_timeline(bv="BV1nP1tzVEih",page=1,start=0,end=12,step=3,images=2)。原片秒数左闭右开，每页最多 12 格、60 秒，按 next_start 翻页。默认只读已有索引。缺资料时 collect=True 会采集本页画面、字幕、声音和弹幕，不移动续看位置。
 frames[].subtitles 只列该帧时刻生效的字幕，最多 4 条，保留来源。attached 标记随附图片，每个分 P 最多保留 24 张。图文块在 content_items，须查看图片后再描述。
 watch_next(seconds=30,preset=...) 延续本聊天的观看位置并自动携带 resume_context（当前/下一章节、前几句字幕、上次感想或笔记），默认自适应抽帧与分散弹幕。有 continuation.cursor 时原样回传，finished=true 停止。

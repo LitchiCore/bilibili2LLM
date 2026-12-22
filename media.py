@@ -796,34 +796,66 @@ def my_bilibili_feed(job,folder,hits):
         out["cover_images"]=imgs
     return out
 
-def _gemini_clip(vpath,apath,start,span,include_video,folder,*,resource=False):
+MP4_LIMIT=3_000_000
+
+def _encode_mp4(vpath,apath,start,dur,folder,*,fps=4,edge=480,resource=False):
+    """Mux two local DASH tracks. The MCP and Gemini size budgets are independent."""
+    tmp=folder/f"gclip-{start}-{dur}.mp4"
+    try:
+        vpath,vtime=dash.local(vpath,start,dur)
+        cmd=[imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-hide_banner","-nostats","-progress","pipe:1",
+             "-threads","2","-filter_threads","2","-protocol_whitelist","file",
+             "-f","mov","-ss",str(vtime),"-t",str(dur),"-i",str(vpath)]
+        if apath:
+            apath,atime=dash.local(apath,start,dur)
+            cmd.extend(["-protocol_whitelist","file","-f","mov","-ss",str(atime),"-t",str(dur),"-i",str(apath)])
+        if resource:
+            # Leave room for AAC, the muxer and a half-second VBV burst.
+            rate=min(12_000_000,int((MP4_LIMIT*8*.93-64_000*dur)/(dur+.5)))
+            quality=["-preset","veryfast","-crf","24","-maxrate",str(rate),"-bufsize",str(rate//2)]
+            scale=f"scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        else:
+            quality=["-preset","ultrafast","-crf","30"]
+            scale=f"scale={edge}:{edge}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        cmd.extend(["-vf",f"fps={fps}:start_time=0:eof_action=pass,{scale}","-c:v","libx264",*quality,
+                    "-x264-params","threads=2","-pix_fmt","yuv420p"])
+        if apath:
+            cmd.extend(["-map","0:v:0","-map","1:a:0","-c:a","aac","-ac","1","-b:a","64k"])
+        else:
+            cmd.extend(["-an"])
+        cmd.extend(["-movflags","+faststart","-t",str(dur),"-y",str(tmp)])
+        proc=subprocess.run(cmd,timeout=25,env={"PATH":"/usr/bin:/bin"},capture_output=True,check=True)
+        size=tmp.stat().st_size
+        if size>(MP4_LIMIT if resource else 8_000_000):
+            raise Problem("clip_limit","MP4 超出大小限制，请缩短 seconds 或降低 width。",bytes=size)
+        if not resource:return tmp.read_bytes(),{}
+        # Inspect the streams FFmpeg actually opened (including any fallback CDN).
+        log=proc.stderr.decode("utf8","replace")
+        source,_,output=log.partition("Output #0,")
+        stream=re.search(r"(?m)^\s*Stream #0:\d+.*Video: .*\b([\d.]+) fps\b",source)
+        dims=re.search(r"(?m)^\s*Stream #0:\d+.*Video: .*?\b([1-9]\d{0,4})x([1-9]\d{0,4})\b",output)
+        frames=int(dict(line.split(b"=",1) for line in proc.stdout.splitlines() if b"=" in line).get(b"frame",0))
+        if not frames or not dims:
+            raise Problem("decode_failed","片段未生成可用视频帧，请检查起点或增加时长。")
+        source_fps=float(stream[1]) if stream else None
+        meta=dict(width=int(dims[1]),height=int(dims[2]),max_edge=edge,fps=fps,source_fps=source_fps,
+                  frame_count=frames,mp4_bytes=size)
+        if source_fps and fps>source_fps+.01:
+            meta["fps_note"]="输出帧率高于源流，重复帧不增加动作细节。"
+        return tmp.read_bytes(),meta
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def _gemini_clip(vpath,apath,start,span,include_video,folder):
     dur=min(60.0,span)
     has_audio=bool(apath and apath.exists())
     if include_video and vpath and vpath.exists():
-        tmp=folder/f"gclip-{start}-{dur}.mp4"
         try:
-            vpath,vtime=dash.local(vpath,start,dur)
-            cmd=[imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-v","error","-threads","2","-filter_threads","2","-protocol_whitelist","file",
-                 "-f","mov","-ss",str(vtime),"-t",str(dur),"-i",str(vpath)]
-            if has_audio:
-                apath,atime=dash.local(apath,start,dur)
-                cmd.extend(["-protocol_whitelist","file","-f","mov","-ss",str(atime),"-t",str(dur),"-i",str(apath)])
-            cmd.extend(["-vf","scale=480:480:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=4",
-                        "-c:v","libx264","-preset","ultrafast","-crf","30","-x264-params","threads=2","-pix_fmt","yuv420p"])
-            if has_audio:
-                cmd.extend(["-map","0:v:0","-map","1:a:0","-c:a","aac","-ac","1","-b:a","64k"])
-            else:
-                cmd.extend(["-an"])
-            cmd.extend(["-movflags","+faststart","-t",str(dur),"-y",str(tmp)])
-            subprocess.check_call(cmd,timeout=25,env={"PATH":"/usr/bin:/bin"})
-            raw=tmp.read_bytes()
-            if 0<len(raw)<=(3_000_000 if resource else 8_000_000):
-                return raw,None,None
+            raw,_=_encode_mp4(vpath,apath if has_audio else None,start,dur,folder)
+            return raw,None,None
         except Exception as exc:
             print("GEMINI_MP4:",type(exc).__name__,file=sys.stderr)
-        finally:
-            tmp.unlink(missing_ok=True)
-    if has_audio and not resource:
+    if has_audio:
         try:
             mp3=ff(apath,start,"-t",str(dur),"-ac","1","-ar","24000","-c:a","libmp3lame","-b:a","64k","-f","mp3")
             if mp3:
@@ -1114,6 +1146,18 @@ def _process(job,folder):
     target_h=480 if duration>600 else 720
     video.sort(key=lambda f:(est_bytes(f)>165_000_000,abs(f["height"]-target_h),f.get("tbr") or 9999))
     def video_path():
+        if mode=="mp4" and video:
+            # A prior 480p download must not mask a better stream for a detail request.
+            def fit(f):
+                return (min(job["fps"],f.get("fps") or 0),
+                        min(job["width"],max(f.get("width") or 0,f["height"])))
+            best=max(map(fit,video))
+            if best>fit(video[0]):
+                choices=[f for f in video if fit(f)==best]
+                src=choices[0]
+                name=f"video-{int(src.get('fps') or 0)}-{int(src['height'])}"
+                try:return track(name,choices,180_000_000)
+                except MediaUnavailable:raise MediaUnavailable("video") from None
         return track("video",video,180_000_000)
     if mode:
         if job.get("preset") not in ("immersive","study"):
@@ -1145,11 +1189,10 @@ def _process(job,folder):
             out["range"][1]=stop
             out["next_start"]=stop
         if mode=="mp4":
-            raw,_,_=_gemini_clip(video_path(),audio_path() if audio else None,start,stop-start,True,folder,resource=True)
-            if not raw:
-                raise ValueError("clip budget")
+            raw,meta=_encode_mp4(video_path(),audio_path() if audio else None,start,stop-start,folder,
+                                 fps=job["fps"],edge=job["width"],resource=True)
+            out.update(meta)
             out["mp4"]=base64.b64encode(raw).decode()
-            out.update(fps=4,max_edge=480)
             return finish()
         if mode in ("av","audio"):
             if audio:

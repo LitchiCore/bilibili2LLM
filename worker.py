@@ -34,6 +34,7 @@ async def run_job(body,job):
     is_prefetch=job.get("mode")=="prefetch"
     sess=profiles.path(job.get("account","owner"))
     salt="v18:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
+    if job.get("media")=="mp4":salt+=":mp4-v2"
     if job.get("gemini"):
         import gemini
         if not gemini.enabled(): return Response(status_code=403)

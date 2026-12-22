@@ -208,15 +208,28 @@ async def read_bilibili_media(
     media:Literal["av","audio","frames","mp4","metadata"]="av",
     start:Annotated[float,Field(ge=0,lt=864000,allow_inf_nan=False)]|None=None,
     seconds:Annotated[float,Field(ge=.1,le=30,allow_inf_nan=False)]=8,
-    fps:Annotated[float,Field(ge=.1,le=30,allow_inf_nan=False)]=2,
-    width:Literal[320,480,720,960]=480,region:list[float]|None=None,
+    fps:Annotated[float,Field(ge=.1,le=60,allow_inf_nan=False,description="MP4 1–60 (default 4). AV/frames 0.1–30 (default 2).")]|None=None,
+    width:Annotated[int,Field(ge=160,le=1920,multiple_of=2,description="MP4 longest edge in pixels, even, no upscale. JPEG: 320/480/720/960.")]=480,
+    region:list[float]|None=None,
     sampling:Literal["uniform","adaptive","paged"]="uniform",
     max_frames:Annotated[int,Field(ge=1,le=16)]=16,
     preset:presets.Preset|None=None):
-    """Read AV (WAV+JPEGs), audio, frames, metadata or MP4. BV, URL or #N. For up to 30s continuous AV use max_frames (spread uniformly) or sampling=adaptive. Explicit fps alone or sampling=paged pages AV with next_start. Preset sets defaults."""
+    """Read AV (WAV+JPEGs), audio, frames, metadata or MP4. BV, URL or #N. For up to 30s continuous AV use max_frames (spread uniformly) or sampling=adaptive. Explicit fps alone or sampling=paged pages AV with next_start. MP4 is a file for a decoder, up to 12s/3 MB per page. Try fps=24,width=1280 for action. Preset sets defaults."""
     params=presets.apply_preset("read_bilibili_media",locals().copy(),explicit_args.get())
     supplied=explicit_args.get()
     media=params["media"]
+    if media=="mp4":
+        # MP4 has its own defaults. JPEG sampling presets cannot select a video frame rate.
+        params["fps"]=fps if fps is not None else 4
+        if params["fps"]<1:raise ValueError("MP4 帧率范围为 1–60 FPS。")
+        if "sampling" not in supplied:params["sampling"]="uniform"
+        params["width"]=width
+    else:
+        if params["width"] not in (320,480,720,960) or (params["fps"] or 2)>30:
+            raise ValueError("非 MP4 模式支持宽度 320、480、720、960，帧率最高 30 FPS。")
+        if params["fps"] is None:
+            params["fps"]=2
+            supplied=supplied-{"fps"}
     sampling=params["sampling"]
     region=params["region"]
     start=params["start"]
@@ -352,7 +365,8 @@ async def analyze(job,keyword="",*,scope=None,resume_ctx=None):
         result.append(AudioContent(type="audio",mimeType="audio/wav",data=wav))
     if mp4:
         left,right=data["range"]
-        uri=f"bilibili2llm://clip/{data['bvid']}/{data['page']}/{left}-{right}.mp4"
+        uri=(f"bilibili2llm://clip/{data['bvid']}/{data['page']}/{left}-{right}"
+             f"-{data['max_edge']}px-{data['fps']:g}fps.mp4")
         result.append(EmbeddedResource(type="resource",resource=BlobResourceContents(
             uri=uri,mimeType="video/mp4",blob=mp4)))
     if cover:result.extend(["B 站封面",Image(data=base64.b64decode(cover),format="jpeg")])

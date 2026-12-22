@@ -145,11 +145,20 @@ if "--media" in sys.argv:
     assert len(info["frame_times"])==4 and all(b["type"]!="audio" for b in blocks)
     info,blocks=read("audio",start=19,seconds=1)
     assert [b["type"] for b in blocks]==["audio"]
-    _,blocks=read("mp4",start=11,seconds=3)
-    resource=blocks[0]["resource"]
-    assert resource["mimeType"]=="video/mp4"
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-xerror","-i","pipe:0",
-                    "-map","0:v","-map","0:a","-f","null","-"],input=base64.b64decode(resource["blob"]),check=True)
+    for options in ({},dict(fps=24,width=960,max_frames=2)):
+        data,blocks=read("mp4",start=11,seconds=3,**options)
+        resource=blocks[0]["resource"]
+        raw=base64.b64decode(resource["blob"])
+        assert resource["mimeType"]=="video/mp4" and len(raw)==data["mp4_bytes"]<=3_000_000
+        fps=options.get("fps",4)
+        edge=options.get("width",480)
+        assert data["fps"]==fps and data["max_edge"]==edge and max(data["width"],data["height"])<=edge
+        decoded=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-hide_banner","-xerror","-i","pipe:0",
+                    "-map","0:v","-map","0:a","-progress","pipe:1","-f","null","-"],input=raw,capture_output=True,check=True)
+        assert f"frame={3*fps}".encode() in decoded.stdout.splitlines() and data["frame_count"]==3*fps
+        video_stream=next(s for s in decoded.stderr.splitlines() if b"Video: h264" in s)
+        assert f"{data['width']}x{data['height']}".encode() in video_stream and f" {fps} fps".encode() in video_stream
+        print("decoded MP4",data["width"],data["height"],fps,data["frame_count"],len(raw),flush=True)
     class RpcSession:
         async def call_tool(self,name,arguments):
             return CallToolResult.model_validate(rpc("tools/call",name=name,arguments=arguments))
