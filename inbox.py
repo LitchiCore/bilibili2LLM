@@ -65,6 +65,10 @@ def message(m, mid, peer):
                text=short(data.get("text") or data.get("description") or data.get("desc"), 600))
     if re.fullmatch(r"BV[A-Za-z0-9]{10}", short(data.get("bvid"), 30)):
         out["bvid"] = data["bvid"]
+    if typ == 7 and str(data.get("source")) == "5" and re.fullmatch(r"[1-9][0-9]{0,18}", str(data.get("id"))):
+        out.update(kind="card", card_type="video", aid=str(data["id"]), author=short(data.get("author"), 80),
+                   title=short(data.get("headline") or data.get("title")))
+        out["url"] = "https://www.bilibili.com/video/" + (out.get("bvid") or ("av" + out["aid"]))
     return out
 
 

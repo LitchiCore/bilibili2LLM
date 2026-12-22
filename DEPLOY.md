@@ -74,6 +74,21 @@ pythonw login.pyw my-ssh-alias assistant
 - API 进程在助手观察库保留每个 BV 和分 P 的最新同步目标，单个后台任务按顺序交给媒体进程，由后者验证账号并访问 B 站。相同或更早的秒数不重复发送，已完成的分 P 不倒退。服务重启会继续未发送项，发送结果不明时只回读。停用期间队列保留。外部客户端更改历史或清空记录不会重置本地去重状态。
 - 用 `viewing_progress` 查询本地 position 与独立的 sync。前台返回 after_delivery 只代表交付后检查。queued/sending 为待处理，verified 为平台近期历史中的 BV、分 P、cid 和位置一致，ahead 表示平台进度更靠前。failed/unverified 检查 sync.recent_failures、登录状态和 `my_bilibili(kind="history")`。历史回读只检查最新 30 项，平台延迟可导致未确认。保留最近 200 条失败摘要，每条视频展示最近 3 条，服务日志不写凭据或私信。
 
+<a id="native-card"></a>
+
+### 原生视频卡片
+
+这是可选的助手客户端会话。先完成助手和主账号的网页登录。若从老版本升级，请把 requirements.lock 新增的 grpcio 和 protobuf 安装到服务端 .venv，并部署 card_im.py、card_login.py、video_card_pb2.py 等本版源码。在服务端单独安装扫码辅助库，避免改动服务的其他依赖。
+
+```bash
+cd /opt/bilibili2LLM
+sudo uv pip install --python .venv/bin/python --target .card-login-libs bilibili-api-python==17.4.2
+```
+
+Windows 上运行 `pythonw login.pyw my-ssh-alias assistant-card`，用助手账号扫码确认 TV 端登录。扫码脚本只接受与现有助手 UID 相符的会话，单独存入 `/var/lib/vision-media/assistant-im.json`，文件权限 0600。避免复制该文件或公开二维码。凭据到期或被撤销后重新扫码，不影响已有网页会话。若停用私信，配置 `B2L_AUTO_DM_OWNER=0` 并重启媒体服务。可在 B 站设备管理中注销该 TV 登录。
+
+普通文字仍走网页接口，原生卡片用客户端 gRPC 接口，出站需要可以通过 TLS 连接 grpc.biliapi.net 的 443 端口。仅使用绑定的持有人作收件人。登录库仅在扫码时加载。接口可能随平台更新而变化，协议参考[私信消息类型](https://github.com/Yamada-Ryo4/bilibili-api-collect/blob/master/docs/message/private_msg_content.md)和[客户端分享调用](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/72422c23d816e7d0b227f43f8917b04a1e2c2dd2/lib/utils/request_utils.dart)。修改 video_card.proto 后可在开发环境运行 `python -m grpc_tools.protoc -I. --python_out=. video_card.proto` 重新生成模块，本版使用 grpcio-tools 1.86.1。
+
 ### 助手互动
 
 新版 `memory:write` 授权页会明确列出对外互动能力。只有在该页完成授权的连接才能直接发送。旧授权刷新后仍然保留原权限。若 ChatGPT 提示连接过期，请在设置中的插件详情页找到原账号，选择「重新连接」，在本人域名核对权限后登录。更新工具后点「刷新工具」。B 站扫码仅用于恢复 B 站登录。

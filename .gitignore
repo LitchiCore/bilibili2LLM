@@ -18,6 +18,8 @@ BV*-弹幕.txt
 *.cookie*
 session
 session-assistant.json
+assistant-im.json
+.card-login-libs/
 owner
 *.pem
 

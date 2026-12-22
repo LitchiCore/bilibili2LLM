@@ -22,7 +22,7 @@
 | viewing_progress / report_progress | 查看本地位置、感想、同步目标和回读状态。手动记录默认仅限本地。确认实际播放 MP4 时附带片段 receipt。 |
 | video_shelf | 本地稍后再看（`save`）、主动划走（`skip`）、随手一句话和多标签时间记录（`self_found` / `from_owner` / `for_owner` / `shared_with_owner` / `watched_together`）。`save` 时传 `sync_bili=true` 可同步到 B 站稍后再看。 |
 | propose_interaction | 兼容旧版，仅保存待审申请，不直接发送。 |
-| bilibili_interact | 默认直接发送，每次投币消耗一枚硬币。 仅限助手账号（主账号保持只读）：统一处理 `comment`/`reply`/`danmaku`/`dynamic`/`like`/`coin`/`favorite`/`follow`/`watchlater_add`/`watchlater_del`/`create_folder`/`dm_owner`。`dm_owner` 仅向绑定的账号持有人 UID 私信分享文字或视频卡片+时间戳（无每日指标；卡片成功附言失败返回 `dm_partial`）。支持 `draft=true`、场景 `context` 与 `B2L_DAILY_COIN_LIMIT` 投币预算。 |
+| bilibili_interact | 默认直接发送，每次投币消耗一枚硬币。 仅限助手账号（主账号保持只读）：统一处理 `comment`/`reply`/`danmaku`/`dynamic`/`like`/`coin`/`favorite`/`follow`/`watchlater_add`/`watchlater_del`/`create_folder`/`dm_owner`。`dm_owner` 仅向绑定的账号持有人 UID 私信分享文字或视频。dm_format 默认 auto，card 禁止退回文字链接，link 直接发链接。仅发卡片时只需 bv，省略附言和时间。时间戳和分 P 链接另发一条。卡片成功附言失败返回 dm_partial。支持 `draft=true`、场景 `context` 与 `B2L_DAILY_COIN_LIMIT` 投币预算。 |
 | interaction_drafts | 管理助手账号草稿：`list`（含按类型统计、去重提醒与发送节奏）、`edit`（修改措辞/时间/场景摘要/理由）、`send`（批量发送 ≤10 条）、`discard`（丢弃）。超时标记 `unknown` 且不自动重试。 |
 | analyze_bilibili | 兼容旧参数，支持 `preset`（`glance`/`casual`/`immersive`/`study`/`forensic`）、`#N` 首页编号与默认分散弹幕；`casual`/`immersive` 默认附带连续原声与稀疏抽帧。同视频续看自动省略重复简介/标签，长视频首次返回附带章节与弹幕热点。 |
 | video_timeline | frames[].subtitles 按帧时间匹配字幕来源，以原片秒数合并证据，默认只读索引，collect=true 补采一页。images=0–6。 |

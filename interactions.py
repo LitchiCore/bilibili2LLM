@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 import httpx
-import profiles
+import profiles, card_im
 
 ACTIONS=("like","coin","favorite","follow")
 ALL_ACTIONS=("like","coin","favorite","follow","comment","reply","danmaku","dynamic",
@@ -217,7 +217,10 @@ def build_action(client,job,mid,*,owner_uid=None):
         bv=str(job.get("bvid") or "").strip()
         if not bv and not message:
             raise ValueError("empty dm")
-        out=dict(action="dm_owner",receiver_uid=int(owner_uid),message=message)
+        fmt=job.get("dm_format","auto")
+        if fmt not in ("auto","card","link") or (fmt!="auto" and not bv):
+            raise ValueError("dm_format requires video")
+        out=dict(action="dm_owner",receiver_uid=int(owner_uid),message=message,dm_format=fmt)
         if bv:
             if not re.fullmatch(r"BV[a-zA-Z0-9]{10}",bv):
                 raise ValueError("invalid bv")
@@ -230,11 +233,16 @@ def build_action(client,job,mid,*,owner_uid=None):
             elif pic.startswith("http://"):pic="https://"+pic[7:]
             out.update(bv=bv,aid=int(item["aid"]),title=clean(item["title"]),
                        uploader=clean((item.get("owner") or {}).get("name","")),
-                       cover_url=pic,desc=clean(item.get("desc",""))[:120])
+                       author_id=int(item["owner"]["mid"]),cover_url=pic,desc=clean(item.get("desc",""))[:120])
+            pages=item.get("pages") or []
+            page=int(job.get("page",1))
+            if page<1 or (page>1 and page>len(pages)):raise ValueError("invalid part")
+            out["page"]=page
+            out["duration"]=(pages[page-1] if pages else item).get("duration") or 0
             ts=job.get("time_seconds")
             if ts is not None:
                 t=float(ts)
-                dur=float(item.get("duration") or 0)
+                dur=float(out["duration"])
                 if t<0 or (dur>0 and t>dur):
                     raise ValueError("invalid time")
                 out["time_seconds"]=round(t,3)
@@ -346,14 +354,17 @@ def _dm_share_text(data,include_card_link=False):
     parts=[]
     bv=data.get("bv")
     ts=data.get("time_seconds")
-    if include_card_link and bv:
-        link=f"https://www.bilibili.com/video/{bv}"
-        if ts is not None:
-            link+=f"?t={int(round(ts))}"
-        parts.append(f"{data.get('title') or bv}\n{link}")
-    elif bv and ts is not None:
-        link=f"https://www.bilibili.com/video/{bv}?t={int(round(ts))}"
-        parts.append(f"空降 {_format_ts(ts)}：{link}")
+    page=data.get("page",1)
+    if bv and (include_card_link or ts is not None or page>1):
+        params=[f"p={page}"] if page>1 else []
+        if ts is not None:params.append(f"t={int(round(ts))}")
+        link=f"https://www.bilibili.com/video/{bv}"+("?"+"&".join(params) if params else "")
+        if include_card_link:
+            parts.append(f"{data.get('title') or bv}\n{link}")
+        else:
+            label=f"P{page} " if page>1 else ""
+            if ts is not None:label+="空降 "+_format_ts(ts)
+            parts.append(f"{label.strip()}：{link}")
     if data.get("message"):
         parts.append(data["message"])
     return "\n".join(parts).strip()
@@ -366,23 +377,18 @@ def send_action(client,creds,data):
     if action=="dm_owner":
         rid=int(data["receiver_uid"])
         if data.get("bv"):
-            card={
-                "id":data["aid"],
-                "title":data["title"],
-                "bvid":data["bv"],
-                "author":data.get("uploader",""),
-                "thumb":data.get("cover_url",""),
-                "source":5,
-                "headline":data["title"],
-                "desc":data.get("desc",""),
-            }
-            resp= _post_dm(client,creds,rid,7,card)
+            fmt=data.get("dm_format","auto")
+            access=card_im.session(creds["mid"]) if fmt!="link" else None
+            if access and data.get("author_id"):
+                resp=card_im.send(creds["mid"],data,access)
+            else:
+                resp=dict(code="card_unavailable",message="需助手账号的客户端扫码授权和完整视频信息。")
             code=resp.get("code")
             if code==0:
                 keys=[]
                 mk=(resp.get("data") or {}).get("msg_key")
                 if mk:keys.append(str(mk))
-                receipt={"msg_keys":keys,"card_sent":True}
+                receipt={"msg_keys":keys,"card_sent":True,"format":"card"}
                 note_txt=_dm_share_text(data,include_card_link=False)
                 if note_txt:
                     try:
@@ -398,13 +404,14 @@ def send_action(client,creds,data):
                         receipt.update(note_state="unknown",note_error="附言发送超时，结果未知，请先核实私信，勿重发视频卡片。")
                         return "partial_unknown",receipt
                 return "sent",receipt
-            if code in (-101,-111,-352,-412,-509):
-                return "refused",dict(platform_code=code,platform_message=clean(resp.get("message","")))
+            if fmt=="card" or code not in ("card_unavailable",-400):
+                return "refused",dict(card_sent=False,platform_code=code,platform_message=clean(resp.get("message","")))
             fallback_txt=_dm_share_text(data,include_card_link=True)
             r_fb=_post_dm(client,creds,rid,1,{"content":fallback_txt})
             if r_fb.get("code")==0:
                 mk_fb=(r_fb.get("data") or {}).get("msg_key")
-                return "sent",dict(msg_keys=[str(mk_fb)] if mk_fb else [],card_fallback=True)
+                return "sent",dict(msg_keys=[str(mk_fb)] if mk_fb else [],format="link",card_sent=False,
+                                   card_fallback=fmt!="link",card_error=code if fmt!="link" else None)
             return "refused",dict(platform_code=r_fb.get("code"),platform_message=clean(r_fb.get("message","")))
         resp=_post_dm(client,creds,rid,1,{"content":data["message"]})
         code=resp.get("code")
@@ -456,6 +463,8 @@ def send_action(client,creds,data):
 
 def _refused_error(detail):
     code=detail.get("platform_code")
+    if code in ("card_unavailable",-663) or (code in (-101,-111) and detail.get("card_sent") is False):
+        return "dm_card_unavailable","客户端分享授权无效或视频信息不全。请核对助手扫码状态和视频。未发送链接。"
     if code==-111:
         return "csrf_failed","CSRF 校验失败，请重新扫码登录助手账号。"
     if code==-101:
@@ -549,7 +558,8 @@ def edit_draft(mid,draft_id,*,message=None,text=None,time_seconds=None,reason=No
             if act not in ("danmaku","dm_owner"):
                 raise ValueError("time_seconds not editable for this action")
             t=float(time_seconds)
-            if t<0:raise ValueError("invalid time")
+            if t<0 or (act=="dm_owner" and (not data.get("bv") or (data.get("duration") and t>data["duration"]))):
+                raise ValueError("invalid time")
             data["time_seconds"]=round(t,3)
             if act=="danmaku":
                 data["progress_ms"]=int(round(t*1000))

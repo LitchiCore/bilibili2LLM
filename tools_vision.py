@@ -336,6 +336,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         title:Annotated[str,Field(max_length=40)]="",
         intro:Annotated[str,Field(max_length=200)]="",
         private:bool=False,
+        dm_format:Literal["auto","card","link"]="auto",
         dm_mode:Literal["scroll","top","bottom"]="scroll",
         color:Annotated[int,Field(ge=0,le=16777215)]=16777215,
         font_size:Literal[18,25,36]=25,
@@ -343,7 +344,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         reason:Annotated[str,Field(max_length=180)]="",
         context:Annotated[str,Field(max_length=120)]="",
     ):
-        """Assistant-only actions (owner stays read-only): comment/reply/danmaku/dynamic/like/coin/favorite/follow/watchlater_add/watchlater_del/create_folder/dm_owner. Direct by default within authorization. One coin per coin request. draft=true only saves locally. dm_owner only messages the bound owner UID (no daily quota)."""
+        """Assistant-only actions (owner stays read-only): comment/reply/danmaku/dynamic/like/coin/favorite/follow/watchlater_add/watchlater_del/create_folder/dm_owner. Direct by default within authorization. One coin per coin request. draft=true only saves locally. dm_owner sends only to the bound owner. Provide bv for native card. dm_format=card forbids link fallback, auto permits it, link sends a text link. Optional time_seconds, page>1 or message adds a separate note to a card."""
         if error:=denied(social=not draft):return error
         if action in ("like","coin","favorite","watchlater_add","watchlater_del","comment","reply","danmaku") and not bv:
             raise ValueError(f"{action} 需提供 bv")
@@ -355,12 +356,13 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         if action=="danmaku" and time_seconds is None:raise ValueError("发弹幕需提供 time_seconds")
         if action=="dynamic" and not text.strip():raise ValueError("发布动态需提供 text")
         if action=="create_folder" and not title.strip():raise ValueError("建收藏夹需提供 title")
+        if dm_format!="auto" and (action!="dm_owner" or not bv):raise ValueError("dm_format 仅用于向账号持有人分享视频")
         if action=="dm_owner" and not (bv or message.strip()):raise ValueError("私信分享至少需要 bv 或 message")
         r=await fetch_worker(dict(
             mode="interaction",kind="draft" if draft else "execute",action=action,
             bvid=bv,message=message,text=text,time_seconds=time_seconds,page=page,
             root=root,parent=parent or root,uid=uid,folder_id=folder_id,
-            title=title,intro=intro,private=private,dm_mode=dm_mode,color=color,font_size=font_size,
+            title=title,intro=intro,private=private,dm_mode=dm_mode,dm_format=dm_format,color=color,font_size=font_size,
             reason=reason,context=context,
         ))
         if error:=worker_error(r):return error

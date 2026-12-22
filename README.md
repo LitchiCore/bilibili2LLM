@@ -14,6 +14,7 @@ bilibili2LLM 是面向单用户的自托管 MCP 服务。给它一个 BV 号或�
 | --- | --- |
 | 关注的 UP 今天发了什么？ | `bilibili_feed` 浏览关注动态，按需展开原帖 |
 | 有谁给我发了消息？ | `bilibili_inbox` 查未读、通知和单聊，需在服务端按账号开启 |
+| 把这个视频发到我的 B 站私信 | [原生卡片分享](DEPLOY.md#native-card)，只允许助手发给绑定的账号持有人 |
 | 今天推荐了哪些视频？ | `bilibili_home` 读取选定账号的个性化推荐 |
 | 这条动态配图里有什么？ | `read_dynamic` 按页获取正文、原帖和图片 |
 | 这个转场卡在鼓点上吗？ | `read_bilibili_media` 同时取原声和图片，`music_features` 估计节拍 |

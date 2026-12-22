@@ -88,6 +88,13 @@ analyze_bilibili 支持 BV、标准链接、/s/video/、/list/*?bvid=、App 分�
 
 调用 vision_help(topic="sampling") 查建议密度与混合示例。video_metadata(video=...,cover=True) 查封面和实时统计。
 
+### 私信分享视频
+
+用 `bilibili_interact(action="dm_owner", bv="视频的BV号", dm_format="card")` 发送原生卡片。只能从助手账号发给绑定的持有人。仅发卡片时省略 message、time_seconds 和 page。指定附言、时间或第二及后续分 P，会在卡片后多发一条文字说明，包含可用的时间链接。
+
+- `card` 禁止用文字链接代替卡片。`auto` 默认优先卡片，缺少卡片授权或明确收到参数拒绝时可退回链接。`link` 只发文字链接。
+- 按 detail.format 和 detail.card_sent 报告结果。card_fallback=true 只代表发了链接。dm_card_unavailable 需检查助手的 TV 端授权或稿件资料。若出现 dm_partial 仅考虑补发附言，发送结果未知时先核对私信，不要重发卡片。
+
 ## sampling · 观看预设、拼图、时间码与连续细节
 
 `analyze_bilibili`、`read_bilibili_media` 和 `watch_next` 支持 `preset`，显式参数优先。glance 速览，casual 和 immersive 附带连续原声与稀疏画面，study 偏重字幕，forensic 偏重动作或文字细节。各工具的返回格式与时长限制不同。

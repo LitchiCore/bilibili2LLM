@@ -363,25 +363,26 @@ class InteractionsAndOwnerDMTest(unittest.TestCase):
             "time_seconds": 207, "message": "这个你一定要看！",
         }, 123, owner_uid=999)
         self.assertEqual(dm_card["receiver_uid"], 999)
+        self.enterContext(patch.object(ix.card_im,"session",return_value="test"))
+        transport = self.enterContext(patch.object(ix.card_im,"send",return_value={"code":0,"data":{"msg_key":1001}}))
         dm_res = ix.execute_direct(client, creds, dm_card, "", 123)
         self.assertTrue(dm_res["executed"])
         self.assertTrue(dm_res["detail"]["card_sent"])
         self.assertEqual(len(dm_res["detail"]["msg_keys"]), 2)
-        self.assertEqual(client.post.call_args_list[-2].kwargs["data"]["msg[msg_type]"], 7)
+        transport.assert_called_once_with(123,dm_card,"test")
         self.assertIn("?t=207", client.post.call_args_list[-1].kwargs["data"]["msg[content]"])
 
-        # dm_owner falls back to text DM when card is refused with non-auth code.
-        calls = []
-        def fallback_post(url, **kw):
-            calls.append(kw["data"]["msg[msg_type]"])
-            if kw["data"]["msg[msg_type]"] == 7:
-                return _FakeResponse(200, {"code": 21000, "message": "card disabled"})
-            return _FakeResponse(200, {"code": 0, "data": {"msg_key": 999001}})
-        fb_client = self._client(fallback_post)
-        fb_res = ix.execute_direct(fb_client, creds, dm_card, "", 123)
-        self.assertTrue(fb_res["executed"])
-        self.assertTrue(fb_res["detail"]["card_fallback"])
-        self.assertEqual(calls, [7, 1])
+        fb_client = self._client()
+        with patch.object(ix.card_im,"send",return_value={"code":-400}) as refused:
+            fb_res = ix.execute_direct(fb_client, creds, dm_card, "", 123)
+            self.assertTrue(fb_res["executed"])
+            self.assertTrue(fb_res["detail"]["card_fallback"])
+            self.assertEqual(fb_res["detail"]["card_error"], -400)
+            self.assertEqual(fb_client.post.call_count, 1)
+            self.assertEqual(fb_client.post.call_args.kwargs["data"]["msg[msg_type]"], 1)
+            strict = ix.execute_direct(fb_client,creds,dm_card|{"dm_format":"card"},"",123)
+            self.assertEqual(strict["state"], "refused")
+            self.assertEqual(fb_client.post.call_count, 1)
 
         # Pure text DM.
         dm_txt = ix.build_action(client, {"action": "dm_owner", "message": "起床记得吃早饭"}, 123, owner_uid=999)
@@ -414,8 +415,6 @@ class InteractionsAndOwnerDMTest(unittest.TestCase):
 
         # Partial DM delivery: card sent, note refused -> retry_note_only without resending card.
         def partial_refuse_post(url, **kw):
-            if kw["data"]["msg[msg_type]"] == 7:
-                return _FakeResponse(200, {"code": 0, "data": {"msg_key": 1001}})
             return _FakeResponse(200, {"code": 21015, "message": "too fast"})
         pr_res = ix.execute_direct(self._client(partial_refuse_post), creds, dm_card, "", 123)
         self.assertFalse(pr_res["executed"])
@@ -427,8 +426,6 @@ class InteractionsAndOwnerDMTest(unittest.TestCase):
 
         # Partial DM delivery: card sent, note timed out -> partial_unknown, no retry.
         def partial_timeout_post(url, **kw):
-            if kw["data"]["msg[msg_type]"] == 7:
-                return _FakeResponse(200, {"code": 0, "data": {"msg_key": 1002}})
             raise self.httpx_stub.ReadTimeout("note lost")
         pt_client = self._client(partial_timeout_post)
         pt_res = ix.execute_direct(pt_client, creds, dm_card, "", 123)
@@ -436,7 +433,7 @@ class InteractionsAndOwnerDMTest(unittest.TestCase):
         self.assertTrue(pt_res["partial"])
         self.assertEqual(pt_res["state"], "partial_unknown")
         self.assertEqual(pt_res["error"], "write_ambiguous")
-        self.assertEqual(pt_client.post.call_count, 2)
+        self.assertEqual(pt_client.post.call_count, 1)
 
         # Tiered autonomy & daily coin budget.
         with patch.dict(os.environ, {"B2L_DAILY_COIN_LIMIT": "1", "B2L_DIRECT_PUBLIC_POSTS": "0", "B2L_AUTO_DM_OWNER": "0"}):
@@ -458,7 +455,7 @@ class VisionHelpExperienceTest(unittest.TestCase):
             text = guide(topic)
             self.assertLess(len(text), 900, f"topic {topic} too long: {len(text)}")
         accounts_text = guide("accounts")
-        for term in ("bilibili_home", "video_shelf", "bilibili_interact", "interaction_drafts", "dm_owner", "shared_with_owner", "只读"):
+        for term in ("dm_format", "card_sent", "bilibili_home", "video_shelf", "bilibili_interact", "interaction_drafts", "dm_owner", "shared_with_owner", "只读"):
             self.assertIn(term, accounts_text)
         self.assertIn("连续原声", guide("sampling"))
         self.assertIn("B2L_PREFETCH=1", guide("performance"))
