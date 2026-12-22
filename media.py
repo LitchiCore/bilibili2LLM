@@ -543,6 +543,27 @@ def my_bilibili_feed(job,folder,hits):
             raise Problem("login_required","当前账号登录已失效，请重新扫码。")
         if profiles.active.get()=="assistant" and profiles.credentials().get("mid")!=mid:
             raise Problem("account_mismatch","助手账号不匹配，已停止读取。")
+        if job["mode"]=="my_bili" and kind in ("inbox","feed"):
+            import inbox
+            if profiles.active.get()=="owner":
+                expected=profiles.owner_uid()
+                if (expected and expected!=int(mid)) or profiles.credentials("assistant").get("mid")==int(mid):
+                    raise Problem("account_mismatch","主账号不匹配，已停止读取。")
+            def read_endpoint(key,**params):
+                global received
+                r=client.get(inbox.PATHS[key],params=params,headers={"Referer":"https://message.bilibili.com/"})
+                received+=len(r.content)
+                r.raise_for_status()
+                value=r.json()
+                upstream(value.get("code"))
+                return value.get("data") or {}
+            def read_page(key,**params):
+                if key=="cards":
+                    try:return read_endpoint(key,**params)
+                    except (httpx.HTTPError,ValueError):return {}
+                return read_endpoint(key,**params)
+            try:return inbox.query(job,mid,read_page)
+            except inbox.InvalidQuery as exc:raise Problem("invalid_query",str(exc)) from None
         if kind=="profile":
             return dict(kind=kind,logged_in=True,nickname=clean_search_text(ndata.get("uname"),80))
         if job["mode"]=="interaction":

@@ -12,6 +12,8 @@ bilibili2LLM 是面向单用户的自托管 MCP 服务。给它一个 BV 号或�
 
 | 你想知道什么 | 模型可以调用 |
 | --- | --- |
+| 关注的 UP 今天发了什么？ | `bilibili_feed` 浏览关注动态，按需展开原帖 |
+| 有谁给我发了消息？ | `bilibili_inbox` 查未读、通知和单聊，需在服务端按账号开启 |
 | 今天推荐了哪些视频？ | `bilibili_home` 读取选定账号的个性化推荐 |
 | 这条动态配图里有什么？ | `read_dynamic` 按页获取正文、原帖和图片 |
 | 这个转场卡在鼓点上吗？ | `read_bilibili_media` 同时取原声和图片，`music_features` 估计节拍 |
@@ -51,7 +53,7 @@ sudo bash install.sh
 2. 在支持自定义 MCP 的 ChatGPT 客户端添加 `https://你的域名/mcp` 并完成 OAuth 授权。
 3. 需要双账号时用 [扫码登录和互动权限](DEPLOY.md#accounts) 配置助手。未配置时沿用原账号。
 
-默认提供 30 个工具。单独启用 Gemini 云端分析后共 31 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
+默认列出 32 个工具。消息中心需要单独开启。启用 Gemini 云端分析后共 33 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
 
 ## 数据与权限
 
@@ -69,7 +71,7 @@ sudo bash install.sh
 python3 -B -m unittest test_distribution
 
 # 安装 requirements.lock 后，分进程运行隔离测试
-python3 -B -m unittest test_library test_accounts test_security test_guidance test_vision test_worker test_sheets
+python3 -B -m unittest test_library test_accounts test_inbox test_security test_guidance test_vision test_worker test_sheets
 python3 -B -m unittest test_multimodal
 python3 -B -m unittest test_experience
 ```

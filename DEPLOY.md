@@ -56,6 +56,14 @@ pythonw login.pyw my-ssh-alias assistant
 
 单账号安装默认 owner。双账号可在 `/etc/vision/features.env` 中设置 `B2L_DEFAULT_ACCOUNT=assistant`，重启 bilibili2LLM-api 后刷新客户端工具。相关工具可用 account 显式选定账号。两套登录、推荐、缓存、观察库和续看位置分别保存。同一 OAuth 用户可以选择两者，请勿授权给其他人。
 
+### 消息和关注动态
+
+`bilibili_feed` 通过现有个人列表权限读取关注动态。`bilibili_inbox` 默认关闭，在 `/etc/vision/features.env` 增加 `B2L_INBOX_ACCOUNTS=assistant,owner` 开放两个账号，或只填其中一个。重启 API 服务并在客户端刷新工具。删除该配置并重启即可关闭。两个新工具都默认 assistant，主账号显式传 owner。未登录不会切换到另一账号。
+
+该开关对本站已持有完整互动授权的 ChatGPT 连接立即生效，包含读取指定账号收发的单聊正文。不要在共享服务启用。旧只读授权、旧版笔记授权和 Gemini CLI 不能读消息。查询不调用发信或已读回执接口，服务端不缓存查询结果，模型客户端可能保留对话。系统通知只列标题和时间，关注者按最近关注排序。B 站可能调整未读标识、分页和可见范围。
+
+接口参考包括社区整理的[通知查询](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/msg.md)与[私信会话和历史](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/private_msg.md)。
+
 `viewing_progress` 查本地位置。`report_progress` 记录秒数和可选感想。服务不调用 B 站播放心跳接口。普通读取仍可能产生平台访问记录。
 
 ### 助手互动

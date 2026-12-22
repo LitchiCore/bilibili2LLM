@@ -1,5 +1,6 @@
 """OAuthLib public clients with pinned, client-specific callbacks and grants."""
 import os, re, secrets
+import inbox
 from grants import DB, get, put
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -115,12 +116,14 @@ async def authorize(r):
     nonce=secrets.token_urlsafe(32)
     put("login",nonce,300,uri=uri,social=cid==CLIENT and WRITE in p.get("scope","").split())
     label="ChatGPT" if cid==CLIENT else "Gemini CLI"
+    boxes="、".join(label_cn for profile,label_cn in (("assistant","助手账号"),("owner","主账号")) if inbox.enabled(profile))
     res=HTMLResponse(f"""<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
     <title>授权 {label} · bilibili2LLM</title><main style="font:17px/1.7 system-ui;max-width:440px;margin:10vh auto;padding:24px">
     <small>bilibili2LLM · 个人服务</small><h1>授权 {label} 读取视频</h1>
     <p>读取指定的 B 站视频、音轨、字幕和社区内容。分析过的视频会保存观察记录和索引。可持续刷新授权。</p>
-    {"<p>也可读取各已配置账号的推荐、个人列表、观察笔记和本地进度。</p>" if cid==CLIENT else "<p>仅限 Gemini CLI 的指定视频读取和站内搜索。授权码将返回本机端口 18766。</p>"}
+    {"<p>也可读取各已配置账号的推荐、关注动态、个人列表、观察笔记和本地进度。</p>" if cid==CLIENT else "<p>仅限 Gemini CLI 的指定视频读取和站内搜索。授权码将返回本机端口 18766。</p>"}
     {"<p>还允许增改笔记、建索引、删除记录、维护稍后再看/关系标记，并允许独立助手账号直接发评论、回复、弹幕和动态，点赞、关注、投币（消耗硬币）、收藏、管理收藏夹、稍后再看和草稿，以及私信给绑定的账号持有人。无需逐条审核。主账号在 B 站保持只读。</p>" if WRITE in p.get("scope","").split() else ""}
+    {f"<p>可按需读取{boxes}的消息通知和所有单聊记录，包括收到及发出的私信。查询不会发送私信。</p>" if boxes and cid==CLIENT and WRITE in p.get("scope","").split() else ""}
     <form method=post action=/consent><input type=hidden name=csrf value="{nonce}">
     <label>账号 <input name=user autocomplete=username required></label><p><label>密码 <input type=password name=password autocomplete=current-password required></label></p>
     <button style="font:inherit;padding:8px 18px">登录并授权</button></form><p>取消请关闭本页。</p></main></html>""")
