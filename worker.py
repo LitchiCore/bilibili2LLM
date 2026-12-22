@@ -1,3 +1,4 @@
+import profiles
 import asyncio, hashlib, json, os, signal, sys, time
 from pathlib import Path
 from starlette.applications import Starlette
@@ -9,7 +10,7 @@ from observation import prune as prune_media
 cache=Path(os.environ["CACHE_DIRECTORY"])
 busy=asyncio.Lock()
 light_sem=asyncio.Semaphore(3)
-LIGHT_MODES={"metadata","audience","replies","search","my_bili"}
+LIGHT_MODES={"metadata","audience","replies","search","my_bili","dynamic","interaction"}
 MAX_WAITERS=8
 inflight={}
 active_jobs=0
@@ -19,14 +20,14 @@ def prune():
 
 async def run_job(body,job):
     started=time.monotonic()
-    sess=Path("/var/lib/vision-media/session")
-    salt="v16:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
+    sess=profiles.path(job.get("account","owner"))
+    salt="v17:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
     if job.get("gemini"):
         import gemini
         if not gemini.enabled(): return Response(status_code=403)
     path=cache/(hashlib.sha256(body+salt.encode()).hexdigest()+".json")
     result=None
-    if job.get("mode") not in ("my_bili","search") and path.exists() and not job.get("refresh") and ((job.get("community","none")=="none" and job.get("mode") not in ("metadata","search")) or time.time()-path.stat().st_mtime<=300):
+    if job.get("mode") not in ("my_bili","search","interaction","dynamic") and path.exists() and not job.get("refresh") and ((job.get("community","none")=="none" and job.get("mode") not in ("metadata","search")) or time.time()-path.stat().st_mtime<=300):
         try: result=json.loads(path.read_bytes())
         except (ValueError,OSError): path.unlink(missing_ok=True)
     if result is not None:
@@ -44,13 +45,15 @@ async def run_job(body,job):
             try: os.killpg(p.pid,signal.SIGKILL)
             except ProcessLookupError: pass
             await p.wait()
+    if p.returncode==43 and len(out)<4096:
+        return JSONResponse(json.loads(out),status_code=422)
     if p.returncode in (41,42):
         return JSONResponse({"error":"video_stream" if p.returncode==41 else "audio_stream"},status_code=422)
     if p.returncode or len(out)>4500000+6*560000: return Response(status_code=422)
     result=json.loads(out)
     result["stats"]["seconds"]=round(time.monotonic()-started,3)
     out=json.dumps(result,ensure_ascii=False).encode()
-    if result.get("audio_error") or job.get("mode")=="search":
+    if result.get("audio_error") or job.get("mode") in ("search","interaction","dynamic"):
         return Response(out,media_type="application/json")
     if job.get("mode")!="my_bili" and not (job.get("gemini") and not result.get("gemini")) and not result.get("error") and not result.get("cover_error") and not result.get("covers_failed") and not result.get("ocr_error") and not result.get("whisper_error") and result.get("subtitle_source")!="failed" and not result.get("comments",{}).get("images_failed") and not any("error" in result.get(k,{}) for k in ("comments","danmaku")):
         tmp=path.with_suffix(".tmp")
@@ -92,7 +95,7 @@ async def call(r):
         job=json.loads(body)
     except ValueError:
         return Response(status_code=400)
-    if not isinstance(job,dict):return Response(status_code=400)
+    if not isinstance(job,dict) or job.get("account","owner") not in profiles.PROFILES:return Response(status_code=400)
     light=job.get("mode") in LIGHT_MODES or job.get("media")=="metadata"
     background=r.headers.get("x-vision-priority")=="background"
     # Normalize the in-flight key only. Keep the original bytes for existing disk caches.

@@ -18,7 +18,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(canonical_info("https://www.bilibili.com/list/ml12345?bvid=BV1GJ411x7h7"),("BV1GJ411x7h7",1,None))
         self.assertEqual(canonical_info("https://m.bilibili.com/s/video/BV1GJ411x7h7#t=42"),("BV1GJ411x7h7",1,42.0))
         self.assertIsNone(canonical_info("https://www.bilibili.com/video/BV1GJ411x7h7?t=-5")[2])
-        self.assertIsNone(canonical_info("https://www.bilibili.com/video/BV1GJ411x7h7?t=99999")[2])
+        self.assertEqual(canonical_info("https://www.bilibili.com/video/BV1GJ411x7h7?t=99999")[2],99999)
+        self.assertIsNone(canonical_info("https://www.bilibili.com/video/BV1GJ411x7h7?t=864001")[2])
         long_share="https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id_from=333.1007.tianma.1-1-1.click&vd_source="+"a"*120+"&buvid="+"B"*120+"&share_source=COPY&share_medium=android&share_plat=android&unique_k="+"c"*280+"&t=22.5"
         self.assertGreater(len(long_share),600)
         self.assertEqual(canonical_info(long_share),("BV1GJ411x7h7",1,22.5))

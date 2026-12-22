@@ -27,7 +27,7 @@ def prune(root,clear=False):
         else: total+=size
 
 def cache_dir(bv,page,session,default):
-    key=f"v5:{bv}:{page}:{session.stat().st_mtime_ns if session.exists() else 0}"
+    key=f"v5:{session.name}:{bv}:{page}:{session.stat().st_mtime_ns if session.exists() else 0}"
     d=Path(os.environ.get("CACHE_DIRECTORY",default))/hashlib.sha256(key.encode()).hexdigest()
     d.mkdir(mode=0o700,exist_ok=True)
     os.utime(d,None)

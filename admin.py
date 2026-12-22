@@ -14,6 +14,7 @@ def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser()
     parser.add_argument("action",choices=("revoke","password","clear","logout"))
+    parser.add_argument("--account",choices=("owner","assistant"),default="owner")
     args=parser.parse_args()
     if os.getuid()!=0: raise SystemExit("sudo required")
     if args.action=="password":
@@ -31,7 +32,9 @@ def main():
         ctl("stop","bilibili2LLM-media")
         try:
             clear()
-            if args.action=="logout": Path("/var/lib/vision-media/session").unlink(missing_ok=True)
+            if args.action=="logout":
+                import profiles
+                profiles.path(args.account).unlink(missing_ok=True)
         finally: ctl("start","bilibili2LLM-media")
 if __name__=="__main__": main()
 

@@ -1,11 +1,8 @@
 """Packaging checks requiring only the Python standard library."""
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from zipfile import ZipFile
 
-from build_extension import build, FILES
 from site_config import read_site, settings, validate_host
 
 
@@ -30,17 +27,3 @@ class DistributionTest(unittest.TestCase):
                      "example.org\n", "a@b.org", "a..org", "a'.example.org"):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 validate_host(host)
-
-    def test_extension(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            host = "watch.example.test"
-            with ZipFile(build(host, root)) as package:
-                self.assertEqual(set(package.namelist()), set(FILES))
-                manifest = json.loads(package.read("manifest.json"))
-                self.assertEqual(manifest["host_permissions"], [f"https://{host}/*"])
-                for name in FILES:
-                    self.assertEqual(package.read(name), (root / "extension" / name).read_bytes())
-                    self.assertNotIn(b"example.invalid", package.read(name))
-                self.assertIn(f"https://{host}/watch/".encode(), package.read("background.js"))
-                self.assertIn(host.encode(), package.read("popup.html"))

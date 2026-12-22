@@ -1,30 +1,4 @@
-# bilibili2LLM · 共同观看与视频记忆
-
-## 在 Windows 使用
-
-先完成 [服务端部署](DEPLOY.md)。在本地仓库运行以下命令，把示例域名替换为部署时使用的 B2L_HOST。构建只需要 Python 标准库。
-
-```powershell
-python build_extension.py your-host.example.org
-.\pair.ps1 -SshHost my-ssh-alias
-```
-
-在 Edge 打开 `edge://extensions/` 或 Chrome 打开 `chrome://extensions/`，启用开发者模式，加载 `dist/extension`。构建还会生成只对你的服务域名授权的 `dist/bilibili2LLM-MV3.zip`。不要直接加载源码模板。更新时在原路径重新构建、重新加载扩展并刷新视频标签页。更换服务域名前先断开旧配对。
-
-配对脚本通过 SSH 交互运行，先确认已核实主机密钥。也可直接在服务器运行以下命令。
-
-```bash
-cd /opt/bilibili2LLM
-sudo -u vision-api env STATE_DIRECTORY=/var/lib/vision-api .venv/bin/python -B watch.py
-```
-
-终端显示的一次性码有效 30 分钟。只在自己的扩展弹窗中输入。设备令牌有效 30 天，仅允许上报状态，到期后请重新配对。
-
-1. 在 www.bilibili.com/video/BV… 或 /list/...（稍后再看、收藏夹/合集连播）页打开扩展，输入配对码，点「授权并同步当前标签页」。只有选中的标签页可上报，切换前台不会转移同步权。同一页换视频或分 P 会继续同步。关闭该页、离开 B 站视频页或关闭浏览器后会停止同步。扩展不会控制播放，也不请求 Cookie、浏览记录或整页截屏权限。
-2. 用授权了 bilibili2LLM 的 ChatGPT 聊天询问「她刚才那个表情是怎么变的」「回看前三秒，放大右上角」「这个转场的音乐有没有变化」。ChatGPT 可按问题组合工具，默认会附带同期弹幕与字幕。没有持续向 ChatGPT 推送视频流或主动发消息。
-3. 默认只同步 BV、分 P、标题、进度、倍速、暂停状态和事件，服务端重建去掉分享参数的 URL。HTTPS 约每两秒上报一次并随事件更新。浏览器可能降低后台计时频率。超过 12 秒显示 stale，暂停记录在 30 分钟内允许回看并注明年龄，且即使暂停聊天超过 3 分钟仍保留最后一段连续播放区间并在无轨迹时回退到暂停窗口。
-4. 「单独分享当前视频画面一次」（或快捷键 `Alt+Shift+S`）只发送播放器视频像素的 JPEG，过大时自动降质量缩放，服务内存最多保留约 5 分钟，不入观察库。弹窗另提供「复制当前时间码给 ChatGPT」（带 `?t=` 秒数）。跨域或受保护播放器可能阻止获取，网页浮层和弹幕不保证在图内。其余回看按 BV 和时间从视频源取帧。已发送到聊天的图片由聊天端保管，清空扩展轨迹无法删除聊天内容。
-5. 「暂停同步并清空轨迹」保留配对。「断开并撤销设备」清除本地令牌并请求远端撤销。断网时只能保证本地停止，无法立即撤销远端令牌，必要时用 admin.py revoke 撤销全部授权。服务重启丢弃内存轨迹，扩展下一次上报可重建状态。
+# bilibili2LLM · 工具与视频记忆
 
 ## 工具与时间轴
 
@@ -37,9 +11,12 @@ sudo -u vision-api env STATE_DIRECTORY=/var/lib/vision-api .venv/bin/python -B w
 | vision_check / verify_vision | 获取随机数字图片并校验模型读到的数字。 |
 | gemini_bilibili | 可选云端分析，需单独启用并配置额度。 |
 | search_bilibili | 按关键词、排序（综合/播放/最新/弹幕/收藏）与时长筛选搜索 B 站视频，返回 BV、标题、UP 主、时长、简介与 cover_url（传 covers=1–6 与 cover_offset 可附带封面 JPEG），可直接转交给 analyze_bilibili。 |
-| my_bilibili | 只读查询本人 B 站历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
+| my_bilibili | 只读查询当前账号登录信息（profile）、推荐（home）、历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
 | music_features | 0.5 至 30 秒，按 next_start 续读。HTDemucs 分离人声与鼓，RMVPE 估计人声音高，结合频谱变化和自相关估计拍点及 BPM。原始音轨不回传。 |
-| watch_video | status 查进度，recent 查最后连续片段，nearby 看当前位置前后，shared 取主动分享的单帧。可指定 offset、seconds、frames、fps、width、region、danmaku。 |
+| bilibili_home | 读取所选账号的实时推荐。可取封面，连续批次可能重叠。 |
+| read_dynamic | 读取动态 ID、动态链接、opus 和短链接。用 images、offset 翻页读取原帖和转发配图。 |
+| viewing_progress / report_progress | 查看最近进度或记录本地位置和主观感想。不会上报播放心跳。 |
+| propose_interaction | 仅为助手生成待审申请，点赞、投一币、收藏或关注。客户端无法批准。 |
 | analyze_bilibili | 兼容旧参数，增加 region。subtitles=ocr 支持每秒 2、3、4 帧，subtitle_region 可覆盖自动字幕带，24 帧一页。sample 支持最高 30 fps，single 至多 16 张，2x2 至多 32 帧，4x4 至多 96 帧，mixed 至多 64 帧加 8 张独立细节图。字幕、音量、评论配图、GIF 分镜沿用原工具。 |
 | video_timeline | frames[].subtitles 按帧时间匹配字幕来源，以原片秒数合并证据，默认只读索引，collect=true 补采一页。images=0–6。 |
 | video_coverage | 按分 P 查看章节、切镜、画面采样点及音频、字幕、MP4 区间，最多 24 格。 |
@@ -56,28 +33,28 @@ sudo -u vision-api env STATE_DIRECTORY=/var/lib/vision-api .venv/bin/python -B w
 
 ## 拼图和独立帧
 
-ChatGPT 可按需读取 `vision_help(topic="sampling")`。analyze_bilibili 和 watch_video 的 recent、nearby 共享参数。没有指定 frames 且 fps=0 时，auto 对不超过 15 秒的片段返回 12 张独立帧，15–60 秒返回 16 帧的 2×2 拼图，超过 60 秒返回 32 帧的 4×4 拼图，超过 240 秒提升到 64 帧。明确请求 1–16 帧仍返回独立图片。指定 fps 时按区间和数量上限取帧，检查 next_frame_start。单次最多 96 帧，无法覆盖全部动作时需分段观察。
+ChatGPT 可按需读取 `vision_help(topic="sampling")`。分段下载时超过 180 秒的概览最多 12 个等距点。以下为常规采样规则。没有指定 frames 且 fps=0 时，auto 对不超过 15 秒的片段返回 12 张独立帧，15–60 秒返回 16 帧的 2×2 拼图，超过 60 秒返回 32 帧的 4×4 拼图，超过 240 秒提升到 64 帧。明确请求 1–16 帧仍返回独立图片。指定 fps 时按区间和数量上限取帧，检查 next_frame_start。单次最多 96 帧，无法覆盖全部动作时需分段观察。
 
 例如 `analyze_bilibili(video="BV1GJ411x7h7", mode="sample", start=0, end=80, frames=64, layout="mixed", focus_time=44, detail_frames=8, detail_fps=12)`。拼图为 4×4，每格按原视频绝对时间编号，另给出 44 秒附近连续细节。未指定 focus_time 时按相邻样本画面差异选点。region 以原视频坐标为准。拼图最大边 1920，细节图目标长边 960，源画质和平台缩放都会影响辨识效果。拼图降低图片数量，不承诺等比例降低视觉 token。观察库保留独立细节或每张拼图的一张代表帧（最多四张），并在 interval 的 detail 中记录抽样时刻。
 
 ## 存储与部署
 
-只读 OAuth 范围 video:read 支持原工具、检索和观察结果自动入库。主动改写、删除、后台索引及取消还须 memory:write。旧令牌不能自行提权。若首次写入时 ChatGPT 提示重新连接，请在本人域名核实写入范围再授权。只读连接可以继续使用。设备配对授权与 ChatGPT 授权相互独立。
+只读 OAuth 范围 video:read 支持原工具、检索和观察结果自动入库。主动改写、删除、后台索引及取消还须 memory:write。旧令牌不能自行提权。若首次写入时 ChatGPT 提示重新连接，请在本人域名核实写入范围再授权。只读连接可以继续使用。
 
-持久库 `/var/lib/vision-api/library.sqlite` 由 bilibili2LLM-api 单独管理，含原始平台资料、自动提取结果、社区内容和带 model-subjective 来源的笔记。不会自动到期，请按需使用 forget。备份应使用 SQLite 在线备份并妥善保管。不要向外分发数据库。临时视频、音频、识别分片和结果保存在独立缓存，约 30 分钟、合计 2 GB。长视频仍受原媒体大小与时长限制。
+持久库 `/var/lib/vision-api/library.sqlite` 和同目录的 `library-assistant.sqlite` 由 bilibili2LLM-api 单独管理，含原始平台资料、自动提取结果、社区内容和带 model-subjective 来源的笔记。不会自动到期，请按需使用 forget。备份应使用 SQLite 在线备份并妥善保管。不要向外分发数据库。临时视频、音频、识别分片和结果保存在独立缓存，约 30 分钟、合计 2 GB。长视频按需提取分片，单次预算仍生效。
 
 安装、测试和回滚见 [部署指南](DEPLOY.md)。
 
 ## 弹幕与观众反应
 
-见 [ChatGPT 手册](GUIDE.md) 的 danmaku 章节。按需随画面取弹幕、单独分页读取或搜索已索引的关键词和高密度片段。画面分析默认附带少量弹幕，传 community="none" 可关闭。共同观看和续看使用 danmaku=false 关闭。
+见 [ChatGPT 手册](GUIDE.md) 的 danmaku 章节。按需随画面取弹幕、单独分页读取或搜索已索引的关键词和高密度片段。画面分析默认附带少量弹幕，传 community="none" 可关闭。续看使用 danmaku=false 关闭。
 
 
 ## 音画与客户端适配
 
 ChatGPT 网页端首选 `media="av"`。2026-12-15 使用 GPT-6.3 Astra 实测，网页模型可以直接听 WAV、看同期 JPEG。MP4 仅显示为资源对象，无法在该次聊天中直接解码。[实测记录](TEST-REPORT.md)
 
-`read_bilibili_media(video="BV18sGgzFEz1", start=10, seconds=6, fps=2)` 返回 12 张带原片时间的 JPEG 和一段 24 kHz 单声道 PCM WAV。只听声音可选 `media="audio"`，只看画面可选 `frames`。默认 `av` 均匀采样，单页上限 16 帧，音轨同步截到该页末尾。按 `next_start` 和 `requested_end` 续取。时间区间左闭右开，画面时间为请求采样点，实际音轨范围见 `audio_range`。省略 video 可回看已授权的最近播放片段。直接传带时间码的链接时显式 start 优先。
+`read_bilibili_media(video="BV18sGgzFEz1", start=10, seconds=6, fps=2)` 返回 12 张带原片时间的 JPEG 和一段 24 kHz 单声道 PCM WAV。只听声音可选 `media="audio"`，只看画面可选 `frames`。默认 `av` 均匀采样，单页上限 16 帧，音轨同步截到该页末尾。按 `next_start` 和 `requested_end` 续取。时间区间左闭右开，画面时间为请求采样点，实际音轨范围见 `audio_range`。请提供视频链接或 BV 号。直接传带时间码的链接时显式 start 优先。
 
 需要一整段声音时用 `sampling="adaptive", seconds=30, max_frames=16`。av 和 frames 支持自适应选帧，忽略 fps，分时段考虑镜头、运动、可用的字幕起点、画面下部变化和可用音频的能量变化。av 原声保持连续，每页最长 30 秒。检查实际返回的 audio_range 和 frame_times。video_coverage 按原片秒数去重，分别给出画面采样、WAV 交付、已入库字幕和 MP4 资源区间。读取媒体不会推进 watch_next，也无法补记旧版本未保存的调用。
 

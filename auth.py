@@ -113,8 +113,8 @@ async def authorize(r):
     <title>授权 {label} · bilibili2LLM</title><main style="font:17px/1.7 system-ui;max-width:440px;margin:10vh auto;padding:24px">
     <small>bilibili2LLM · 个人服务</small><h1>授权 {label} 读取视频</h1>
     <p>读取指定的 B 站视频、音轨、字幕和社区内容。分析过的视频会保存观察记录和索引。可持续刷新授权。</p>
-    {"<p>也可读取个人列表、观察笔记、已授权的共同观看状态和主动分享的画面。</p>" if cid==CLIENT else "<p>仅限 Gemini CLI 的指定视频读取和站内搜索。授权码将返回本机端口 18766。</p>"}
-    {"<p>还允许增改笔记、建立后台索引及删除视频记录。</p>" if WRITE in p.get("scope","").split() else ""}
+    {"<p>也可读取各已配置账号的推荐、个人列表、观察笔记和本地进度。</p>" if cid==CLIENT else "<p>仅限 Gemini CLI 的指定视频读取和站内搜索。授权码将返回本机端口 18766。</p>"}
+    {"<p>还允许增改笔记、建索引、删除记录、提交待人工审核的互动请求。客户端不能批准或执行互动。</p>" if WRITE in p.get("scope","").split() else ""}
     <form method=post action=/consent><input type=hidden name=csrf value="{nonce}">
     <label>账号 <input name=user autocomplete=username required></label><p><label>密码 <input type=password name=password autocomplete=current-password required></label></p>
     <button style="font:inherit;padding:8px 18px">登录并授权</button></form><p>取消请关闭本页。</p></main></html>""")

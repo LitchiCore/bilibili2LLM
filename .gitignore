@@ -17,6 +17,7 @@ BV*-弹幕.txt
 *.log
 *.cookie*
 session
+session-assistant.json
 owner
 *.pem
 

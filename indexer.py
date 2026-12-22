@@ -1,5 +1,5 @@
 """One resumable queue slot. Yield the media worker between bounded batches."""
-import asyncio,time,json,secrets
+import asyncio,time,json,secrets,profiles
 from library import db,dump,record,key
 
 def status(ident=""):
@@ -28,7 +28,7 @@ async def advance(row,fetch):
     job=dict(video=p["video"],mode=mode,start=p["cursor"],end=p["end"],width=720,step=p["step"],region=p["region"],frames=6,fps=0)
     if community:job.update(community=src,danmaku_limit=300,comment_limit=100,comment_offset=p["offset"],danmaku_offset=p["offset"])
     if src=="ocr":
-        job["end"]=min(p["end"] or 7200,p["cursor"]+p["step"]*(24>>p["retries"]))
+        job["end"]=min(p["end"] or 864000,p["cursor"]+p["step"]*(24>>p["retries"]))
     try:
         r=await fetch(job)
         if r.status_code==429:return
@@ -41,7 +41,7 @@ async def advance(row,fetch):
                 raise ValueError("subtitle")
             for key in ("ocr_error","whisper_error"):
                 if d.get(key) and key not in p["warnings"]:p["warnings"].append(key)
-        record(d,job)
+        record(d,job,resume=False)
         if community:
             nxt=d[src]["next_offset"]
             if d[src].get("note"):p["warnings"].append(d[src]["note"])
@@ -67,7 +67,11 @@ async def advance(row,fetch):
 
 async def run(fetch):
     while True:
-        row=db.execute("SELECT * FROM jobs WHERE state='running'").fetchone()
-        if row:await advance(row,fetch)
+        for name in profiles.PROFILES:
+            token=profiles.active.set(name)
+            try:
+                row=db.execute("SELECT * FROM jobs WHERE state='running'").fetchone()
+                if row:await advance(row,fetch)
+            finally:
+                profiles.active.reset(token)
         await asyncio.sleep(2)
-

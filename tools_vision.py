@@ -1,4 +1,5 @@
 """MCP operations for independent retrieval, search and owner-controlled writes."""
+import profiles
 import json,base64,math,httpx,timeline
 from typing import Literal,Annotated
 from pydantic import Field
@@ -10,10 +11,22 @@ from perception import region_box
 Video=Annotated[str,Field(max_length=2048)]
 BV=Annotated[str,Field(pattern=r"^BV[A-Za-z0-9]{10}$")]
 Part=Annotated[int,Field(ge=1,le=1000)]
-Time=Annotated[float,Field(ge=0,le=7200,allow_inf_nan=False)]
+Time=Annotated[float,Field(ge=0,le=864000,allow_inf_nan=False)]
 Step=Annotated[float,Field(ge=.2,le=60,allow_inf_nan=False)]
 Source=Literal["subtitle","music","ocr","audio","visual","danmaku","comments"]
 Kind=Literal["all","pitch_note","beat","tempo","subtitle","ocr","motion","cut","event","speaker","sound","quiet","rate","danmaku","density","comments","replies","interval","frame","note"]
+
+def tool_error(data):
+    return CallToolResult(isError=True,content=[TextContent(type="text",text=lib.dump(data))])
+
+def worker_error(r):
+    if r.status_code in (429,503,504):return retry_error(r.status_code)
+    if r.status_code!=200:
+        try:return tool_error(r.json())
+        except ValueError:return tool_error(dict(error="worker_failure",status=r.status_code))
+    data=r.json()
+    if data.get("error"):return tool_error(data)
+    return None
 
 def retry_error(status,delay=3000):
     reason={429:"busy",503:"worker_unavailable",504:"timeout"}[status]
@@ -49,7 +62,7 @@ def register(mcp,read,security,analyze,fetch_worker):
         v=lib.key(bv,page)
         report={}
         if collect:
-            stop=min(end or 7200,start+min(60,12*step))
+            stop=min(end or 864000,start+min(60,12*step))
             if stop<=start:raise ValueError("无效时间范围")
             for spec in (dict(mode="sample",width=480,frames=min(12,math.ceil((stop-start)/step)),fps=0,
                               layout="single",community="danmaku",danmaku_limit=300,subtitles="platform"),
@@ -89,10 +102,10 @@ def register(mcp,read,security,analyze,fetch_worker):
         scope=cursor or timeline.chat_scope(mcp)
         v,left=timeline.position(bv,page,start,scope)
         if left is None:return [lib.dump(dict(video=v,finished=True))]
-        if left>=7200:raise ValueError("起点超出视频范围")
+        if left>=864000:raise ValueError("起点超出视频范围")
         code,part=v.split(":")
         return await analyze(dict(video=f"https://www.bilibili.com/video/{code}?p={part}",mode="sample",
-            start=left,end=min(7200,left+seconds),frames=frames,width=width,layout=layout,fps=fps,
+            start=left,end=min(864000,left+seconds),frames=frames,width=width,layout=layout,fps=fps,
             subtitles=subtitles,community="danmaku" if danmaku else "none"),scope=scope)
 
     @mcp.tool(**readonly)
@@ -110,8 +123,7 @@ def register(mcp,read,security,analyze,fetch_worker):
         if offset is None:offset=(page-1)*limit
         if offset>=400:raise ValueError("最多访问前 400 条搜索结果")
         r=await fetch_worker(dict(mode="search",keyword=q,order=order,duration=duration,offset=offset,limit=limit,covers=covers,cover_offset=cover_offset))
-        if r.status_code in (429,503,504):return retry_error(r.status_code)
-        if r.status_code!=200: return ["B 站搜索暂不可用，请稍后重试。"]
+        if error:=worker_error(r):return error
         data=r.json()
         pics=data.pop("cover_images",[])
         out=[lib.dump(data)]
@@ -120,7 +132,7 @@ def register(mcp,read,security,analyze,fetch_worker):
         return out
 
     @mcp.tool(**readonly)
-    async def my_bilibili(kind:Literal["history","watchlater","likes","coins","favorites"]="history",
+    async def my_bilibili(kind:Literal["profile","home","history","watchlater","likes","coins","favorites"]="history",
                           folder_id:Annotated[str,Field(pattern=r"^(?:[0-9]{1,20})?$")]="",
                           keyword:Annotated[str,Field(max_length=120)]="",
                           page:Annotated[int,Field(ge=1,le=50)]=1,
@@ -129,17 +141,59 @@ def register(mcp,read,security,analyze,fetch_worker):
                           cursor_view_at:Annotated[int,Field(ge=0)]=0,
                           covers:Annotated[int,Field(ge=0,le=6)]=0,
                           cover_offset:Annotated[int,Field(ge=0,le=30)]=0):
-        """Read the user's own Bilibili account lists (read-only): history (recent watched), watchlater, likes, coins, or favorites (omit folder_id to list favorite folders first, then pass folder_id to read items). Optional keyword filter, pagination (history uses next_cursor.cursor_max & cursor_view_at), and covers=1-6 (with cover_offset) to attach cover JPEGs."""
+        """Read the user's own Bilibili account lists (profile checks login, home is personalized): history (recent watched), watchlater, likes, coins, or favorites (omit folder_id to list favorite folders first, then pass folder_id to read items). Optional keyword filter, pagination (history uses next_cursor.cursor_max & cursor_view_at), and covers=1-6 (with cover_offset) to attach cover JPEGs."""
         r=await fetch_worker(dict(mode="my_bili",kind=kind,folder_id=folder_id,keyword=keyword.strip(),
             page=page,limit=limit,cursor_max=cursor_max,cursor_view_at=cursor_view_at,covers=covers,cover_offset=cover_offset))
-        if r.status_code in (429,503,504):return retry_error(r.status_code)
-        if r.status_code!=200: return ["无法读取本人 B 站列表，请稍后重试。"]
+        if error:=worker_error(r):return error
         data=r.json()
         pics=data.pop("cover_images",[])
         out=[lib.dump(data)]
         for num,bvid,title,b64 in pics:
             out.extend([f"列表 #{num} 封面 · {bvid} · {title}",Image(data=base64.b64decode(b64),format="jpeg")])
         return out
+
+    @mcp.tool(**readonly)
+    async def bilibili_home(page:Annotated[int,Field(ge=1,le=50)]=1,limit:Annotated[int,Field(ge=1,le=30)]=10,
+                            covers:Annotated[int,Field(ge=0,le=6)]=0):
+        """Personalized Bilibili homepage of the selected account. No preset interests. Live batches may overlap. Use the same account for follow-ups."""
+        return await my_bilibili(kind="home",page=page,limit=limit,covers=covers)
+
+    @mcp.tool(**readonly)
+    async def read_dynamic(post:Annotated[str,Field(min_length=1,max_length=2048)],images:Annotated[int,Field(ge=0,le=6)]=3,
+                           offset:Annotated[int,Field(ge=0,le=200)]=0):
+        """Read a Bilibili post (t.bilibili.com, opus, short link or numeric ID), repost source, text, video BV and pictures. Use next_offset for more images."""
+        r=await fetch_worker(dict(mode="dynamic",post=post,images=images,offset=offset))
+        if error:=worker_error(r):return error
+        data=r.json()
+        pics=data.pop("images")
+        data["attached"]=[dict(index=n,animation=a) for n,a,_ in pics]
+        result=[lib.dump(data)]
+        for n,_,jpg in pics:result.extend([f"动态配图 #{n+1}",Image(data=base64.b64decode(jpg),format="jpeg")])
+        return result
+
+    @mcp.tool(**readonly)
+    async def viewing_progress(bv:BV|None=None,page:Part=1):
+        """Last local analysis positions and thoughts per video, or 12 recent. Sampling is not proof of playback. No Bilibili history write."""
+        return lib.dump(lib.progress(lib.key(bv,page) if bv else ""))
+
+    @mcp.tool(**write)
+    async def report_progress(bv:BV,position:Time,page:Part=1,thought:Annotated[str,Field(max_length=400)]=""):
+        """Save a local resume position in seconds, optionally with a subjective thought, for a previously read video. Never sends playback to Bilibili."""
+        if error:=denied():return error
+        v=lib.key(bv,page)
+        with lib.db:lib.set_progress(v,position,"manual",thought)
+        return lib.dump(lib.progress(v))
+
+    @mcp.tool(**write)
+    async def propose_interaction(bv:BV,action:Literal["like","coin","favorite","follow"],
+                                  reason:Annotated[str,Field(min_length=1,max_length=180)],
+                                  folder_id:Annotated[str,Field(pattern=r"^(?:[1-9][0-9]{0,19})?$")]=""):
+        """Queue a proposal for the assistant account only. Follow targets this video's uploader. Coin means one coin. Favorite needs folder_id. Each request requires separate local human approval. Never say a proposal was executed."""
+        if error:=denied():return error
+        if (action=="favorite")!=bool(folder_id):raise ValueError("仅收藏操作需提供 folder_id")
+        r=await fetch_worker(dict(mode="interaction",kind="proposal",action=action,bvid=bv,reason=reason,folder_id=folder_id))
+        if error:=worker_error(r):return error
+        return lib.dump(r.json())
 
     @mcp.tool(**readonly)
     async def music_features(video:Video,start:Time=0,end:Time=0):

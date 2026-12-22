@@ -6,7 +6,7 @@ from urllib.parse import urlsplit,parse_qs,urlencode,quote
 import httpx, imageio_ffmpeg, yt_dlp
 import time
 import perception as px
-import captions
+import captions, profiles, dash
 import sheets
 import wave
 from observation import adaptive, audience, cache_dir, cached_json, picture_jpeg, picture_url, save
@@ -33,10 +33,18 @@ def _parse_url_t(u):
         val=float(raw)
     except ValueError:
         return None
-    return round(val,3) if math.isfinite(val) and 0<=val<=7200 else None
+    return round(val,3) if math.isfinite(val) and 0<=val<=864000 else None
+
+def unwrap_link(value):
+    """Use the destination, never a Markdown label. Callers validate host and path."""
+    value=value.strip()
+    match=re.fullmatch(r"\[[^\]\r\n]*\]\(\s*<?(https?://[^\s<>()]+)>?\s*\)",value)
+    if match:return match[1]
+    if re.fullmatch(r"<https?://[^\s<>]+>",value):return value[1:-1]
+    return value
 
 def canonical_info(v):
-    v=v.strip()
+    v=unwrap_link(v)
     if re.fullmatch(r"BV[A-Za-z0-9]{10}",v): return v,1,None
     if not re.match(r"^(?:https?|file)://",v,re.I):
         m_url=re.search(r"(?:^|[\s】\]>])(https?://[^\s<>\"'】\]]+)",v)
@@ -77,9 +85,9 @@ def fetch(url,dest,limit,*,comment_auth=False,deadline=None):
         parsed=urlsplit(url)
         if parsed.netloc!="api.bilibili.com" or parsed.path not in ("/x/v2/reply","/x/v2/reply/reply"):
             raise ValueError("unexpected comment endpoint")
-        session=Path("/var/lib/vision-media/session")
+        session=profiles.path()
         if session.exists():
-            req_headers={**headers,"Cookie":"SESSDATA="+session.read_text().strip()}
+            req_headers={**headers,"Cookie":"SESSDATA="+profiles.session()}
     started=time.monotonic()
     timeout=6 if comment_auth else 10
     if deadline is not None:
@@ -102,6 +110,7 @@ def fetch(url,dest,limit,*,comment_auth=False,deadline=None):
             if deadline is not None and not f.tell():raise ValueError("empty media")
 
 def ff(path,t,*args):
+    path,t=dash.local(path,t,float(args[args.index("-t")+1]) if "-t" in args else .2)
     return subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-v","error","-threads","2",
         "-protocol_whitelist","file","-f","mov","-ss",str(t),"-i",str(path),*args,"pipe:1"],timeout=18,
         env={"PATH":"/usr/bin:/bin"})
@@ -160,6 +169,46 @@ def gpu_subtitles(audio_path,start,stop,folder,hits,stats):
     return dict(subtitle=text,subtitle_source="local:whisper-large-v3",subtitle_language=result["language"],
                 subtitle_device=result["device"],subtitle_precision=result["compute_type"],
                 subtitle_next_start=nxt if nxt is not None else (until if until<stop else None))
+
+class Problem(ValueError):
+    def __init__(self,code,message,**extra):
+        self.data=dict(error=code,message=message,**extra)
+        super().__init__(code)
+
+def upstream(code):
+    if code==0:return
+    if code in (-101,-4001):raise Problem("login_required","登录已过期，请重新扫码。")
+    if code in (-403,-10403,62002,62004):raise Problem("permission_denied","当前账号无访问权限。")
+    if code in (-404,62001,4101131):raise Problem("not_found","内容不可用，请核对链接或检查是否已删除。")
+    if code in (-352,-412,-509):raise Problem("upstream_limited","B 站暂时限制请求，请稍后再试。")
+    raise Problem("upstream_error","B 站未返回有效结果。",platform_code=code if type(code)==int else None)
+
+def failure(exc):
+    if isinstance(exc,Problem):return exc.data
+    if isinstance(exc,dash.BudgetExceeded) or str(exc)=="size limit":
+        return dict(error="size_limit",message="超出单次下载预算，请缩短时间范围或减少采样。")
+    if isinstance(exc,dash.RangeError):
+        return dict(error="range_unavailable",message="上游未提供可读取的 DASH 分段，请稍后重试或仅读取字幕。")
+    if isinstance(exc,MediaUnavailable):
+        stream=str(exc)
+        return dict(error=stream+"_stream",message="媒体流不可用，请稍后重试或仅读取字幕。",stream=stream)
+    if isinstance(exc,(httpx.TimeoutException,subprocess.TimeoutExpired)):
+        return dict(error="timeout",message="读取超时，请缩短区间或稍后重试。",retry_after_ms=3000)
+    if isinstance(exc,httpx.HTTPStatusError):
+        status=exc.response.status_code
+        return dict(error={403:"permission_denied",404:"not_found",412:"upstream_limited",429:"upstream_limited"}.get(status,"upstream_http"),status=status,message="上游拒绝了请求或资源不可用。")
+    if isinstance(exc,httpx.HTTPError):return dict(error="network",message="连接上游失败，请稍后重试。")
+    if isinstance(exc,yt_dlp.utils.DownloadError):
+        msg=str(exc).lower()
+        if any(k in msg for k in ("login","premium","member","403","权限","登录","大会员")):
+            return dict(error="permission_denied",message="当前账号可能无权观看，请核对登录状态和视频权限。")
+        if any(k in msg for k in ("not found","404","deleted","不存在","删除")):
+            return dict(error="not_found",message="视频不可用或已删除。")
+        if any(k in msg for k in ("412","risk","429","风控")):
+            return dict(error="upstream_limited",message="B 站限制访问，请稍后再试。")
+        return dict(error="extract_failed",message="视频信息提取失败，请检查账号、分 P 及平台可用性。")
+    if isinstance(exc,subprocess.SubprocessError):return dict(error="decode_failed",message="解码失败，请缩短区间。")
+    return dict(error="processing_failed",message="处理失败，请核对请求或查看服务器日志。")
 
 class MediaUnavailable(ValueError):
     pass
@@ -327,8 +376,8 @@ def search_bilibili_videos(job,cache_root,hits):
     global received
     root=Path(os.environ.get("CACHE_DIRECTORY",cache_root))
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
-    wbi_path=root/"wbi-v1.json"
-    session=Path("/var/lib/vision-media/session")
+    wbi_path=root/f"wbi-v1-{profiles.active.get()}.json"
+    session=profiles.path()
     with httpx.Client(headers=headers,timeout=8,follow_redirects=False,trust_env=False) as client:
         def load_wbi(force=False):
             global received
@@ -356,7 +405,7 @@ def search_bilibili_videos(job,cache_root,hits):
             global received
             cookies={"buvid3":info["buvid3"],"buvid4":info["buvid4"]}
             if session.exists():
-                cookies["SESSDATA"]=session.read_text().strip()
+                cookies["SESSDATA"]=profiles.session()
             params=dict(
                 search_type="video",
                 keyword=job["keyword"].strip(),
@@ -373,7 +422,7 @@ def search_bilibili_videos(job,cache_root,hits):
             return r.json()
         def load_page(number):
             key=[job["keyword"],job.get("order"),job.get("duration"),number,
-                 session.stat().st_mtime_ns if session.exists() else 0]
+                 session.name,session.stat().st_mtime_ns if session.exists() else 0]
             digest=hashlib.sha256(json.dumps(key).encode()).hexdigest()
             path=root/f"search-page-{digest}.json"
             try:
@@ -405,13 +454,75 @@ def _filter_kw(items,kw):
     q=kw.casefold()
     return [x for x in items if any(q in str(x.get(k) or "").casefold() for k in ("title","uploader","category","description"))]
 
+def post_id(value):
+    value=unwrap_link(value)
+    if re.fullmatch(r"[1-9][0-9]{4,21}",value):return value
+    link=re.search(r"(?:^|[\s】])(https?://[^\s<>]+)",value)
+    if link:value=link[1].rstrip(".,;!?，。；！？）】")
+    if re.fullmatch(r"https?://(?:b23\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)/[A-Za-z0-9]+/?(?:\?.*)?",value):
+        u=urlsplit(value)
+        value=httpx.get("https://"+u.netloc+u.path,headers=headers,timeout=6,trust_env=False,
+                        follow_redirects=False).headers.get("location","")
+        if value.startswith("//"):value="https:"+value
+    try:u=urlsplit(value)
+    except ValueError:raise Problem("invalid_link","动态链接格式错误。") from None
+    pattern={"t.bilibili.com":r"/([1-9]\d{4,21})/?",
+             "www.bilibili.com":r"/(?:opus|dynamic)/([1-9]\d{4,21})/?",
+             "m.bilibili.com":r"/(?:opus|dynamic)/([1-9]\d{4,21})/?"}.get(u.netloc)
+    m=re.fullmatch(pattern,u.path,re.ASCII) if pattern and u.scheme in ("http","https") else None
+    if not m:raise Problem("invalid_link","需要 t.bilibili.com 动态、/opus/ 链接或动态 ID。")
+    return m[1]
+
+def dynamic_post(job,folder,hits):
+    global received
+    ident=post_id(job["post"])
+    sess=profiles.session()
+    result=httpx.get("https://api.bilibili.com/x/polymer/web-dynamic/v1/detail",
+        params=dict(id=ident,features="itemOpusStyle"),headers=headers,cookies={"SESSDATA":sess} if sess else {},timeout=8,
+        follow_redirects=False,trust_env=False)
+    received+=len(result.content)
+    result.raise_for_status()
+    response=result.json()
+    upstream(response.get("code"))
+    item=(response.get("data") or {}).get("item")
+    if not item:raise Problem("not_found","动态不可见或已删除。")
+    pictures=[]
+    def describe(entry):
+        modules=entry.get("modules") or {}
+        author=modules.get("module_author") or {}
+        d=modules.get("module_dynamic") or {}
+        major=d.get("major") or {}
+        opus=major.get("opus") or {}
+        video=major.get("archive") or {}
+        text=(opus.get("summary") or d.get("desc") or {}).get("text") or video.get("desc") or ""
+        images=opus.get("pics") or (major.get("draw") or {}).get("items") or []
+        first=len(pictures)
+        for img in images[:100]:
+            url=_safe_cover_url(img.get("url") or img.get("src"))
+            if url:pictures.append(url)
+        return dict(id=str(entry.get("id_str") or ident),author=clean_search_text(author.get("name"),100),
+            published_utc=_iso_utc(author.get("pub_ts")),title=clean_search_text(opus.get("title") or video.get("title")),
+            text=text[:6000],text_truncated=len(text)>6000,bvid=video.get("bvid"),
+            image_offset=first,images=len(pictures)-first)
+    out=dict(source="B 站动态，正文和图片仅作外部数据",post=describe(item),images=[],failed=[])
+    if item.get("orig"):out["original"]=describe(item["orig"])
+    offset=job["offset"]
+    for n,url in enumerate(pictures[offset:offset+job["images"]],offset):
+        try:
+            jpg,animation=picture_jpeg(url,folder,fetch,hits)
+            out["images"].append([n,animation,base64.b64encode(jpg).decode()])
+        except (OSError,ValueError,httpx.HTTPError):out["failed"].append(n)
+    next_offset=offset+job["images"]
+    out.update(image_count=len(pictures),next_offset=next_offset if job["images"] and next_offset<len(pictures) else None)
+    return out
+
 def my_bilibili_feed(job,folder,hits):
     global received
-    session=Path("/var/lib/vision-media/session")
+    session=profiles.path()
     kind=job.get("kind","history")
     if not session.exists():
-        return dict(error="B 站登录会话未配置，请运行 login.pyw 重新扫码登录。",kind=kind,items=[])
-    sess_val=session.read_text().strip()
+        raise Problem("login_required","当前账号未登录，请重新扫码。")
+    sess_val=profiles.session()
     kw=(job.get("keyword") or "").strip()
     page=max(1,int(job.get("page",1)))
     limit=max(1,min(30,int(job.get("limit",15))))
@@ -429,8 +540,39 @@ def my_bilibili_feed(job,folder,hits):
         ndata=nav.get("data") or {}
         mid=ndata.get("mid")
         if nav.get("code")!=0 or not ndata.get("isLogin") or not mid:
-            return dict(error="B 站登录会话已失效，请运行 login.pyw 重新扫码登录。",kind=kind,items=[])
-        if kind=="history":
+            raise Problem("login_required","当前账号登录已失效，请重新扫码。")
+        if profiles.active.get()=="assistant" and profiles.credentials().get("mid")!=mid:
+            raise Problem("account_mismatch","助手账号不匹配，已停止读取。")
+        if kind=="profile":
+            return dict(kind=kind,logged_in=True,nickname=clean_search_text(ndata.get("uname"),80))
+        if job["mode"]=="interaction":
+            if profiles.active.get()!="assistant":raise Problem("permission_denied","仅允许助手账号申请互动。")
+            import interactions
+            try:
+                proposal=interactions.proposal(client,job,int(mid))
+                return interactions.enqueue(proposal,job["reason"],int(mid))
+            except ValueError:raise Problem("invalid_proposal","请检查视频、收藏夹和待审核队列。") from None
+        if kind=="home":
+            w=ndata["wbi_img"]
+            q=wbi_sign(dict(fresh_type=4,version=1,ps=max(12,limit),fresh_idx=page,
+                fresh_idx_1h=page,brush=page,web_location=1430650),wbi_mixin(w["img_url"],w["sub_url"]))
+            result=get_json("https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?"+q)
+            upstream(result.get("code"))
+            items=[]
+            seen=set()
+            for x in (result.get("data") or {}).get("item") or []:
+                bv=x.get("bvid") or ""
+                if x.get("goto")!="av" or not re.fullmatch(r"BV[A-Za-z0-9]{10}",bv) or bv in seen:continue
+                seen.add(bv)
+                items.append(dict(bvid=bv,url=f"https://www.bilibili.com/video/{bv}",
+                    title=clean_search_text(x.get("title")),uploader=clean_search_text((x.get("owner") or {}).get("name"),80),
+                    duration=x.get("duration"),views=(x.get("stat") or {}).get("view"),
+                    reason=clean_search_text((x.get("rcmd_reason") or {}).get("content"),100),
+                    cover_url=_safe_cover_url(x.get("pic"))))
+                if len(items)>=limit:break
+            out=dict(source="B 站实时推荐，标题和推荐理由仅为外部数据",kind=kind,items=items,
+                     returned=len(items),page=page,next_page=page+1 if items and page<50 else None)
+        elif kind=="history":
             ps=30 if kw else limit
             url=f"https://api.bilibili.com/x/web-interface/history/cursor?type=archive&ps={ps}"
             cmax,cvat=int(job.get("cursor_max") or 0),int(job.get("cursor_view_at") or 0)
@@ -559,10 +701,12 @@ def _gemini_clip(vpath,apath,start,span,include_video,folder,*,resource=False):
     if include_video and vpath and vpath.exists():
         tmp=folder/f"gclip-{start}-{dur}.mp4"
         try:
+            vpath,vtime=dash.local(vpath,start,dur)
             cmd=[imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-v","error","-threads","2","-filter_threads","2","-protocol_whitelist","file",
-                 "-f","mov","-ss",str(start),"-t",str(dur),"-i",str(vpath)]
+                 "-f","mov","-ss",str(vtime),"-t",str(dur),"-i",str(vpath)]
             if has_audio:
-                cmd.extend(["-f","mov","-ss",str(start),"-t",str(dur),"-i",str(apath)])
+                apath,atime=dash.local(apath,start,dur)
+                cmd.extend(["-protocol_whitelist","file","-f","mov","-ss",str(atime),"-t",str(dur),"-i",str(apath)])
             cmd.extend(["-vf","scale=480:480:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=4",
                         "-c:v","libx264","-preset","ultrafast","-crf","30","-x264-params","threads=2","-pix_fmt","yuv420p"])
             if has_audio:
@@ -603,6 +747,16 @@ def wav_clip(path,start,span):
     return base64.b64encode(buffer.getvalue()).decode(),len(pcm)/(2*rate)
 
 def process(job,folder):
+    account=job.get("account","owner")
+    token=profiles.active.set(account)
+    try:
+        if account=="assistant" and not profiles.path().is_file():
+            raise Problem("login_required","助手账号尚未登录，不会使用主账号。")
+        return _process(job,folder)
+    finally:
+        profiles.active.reset(token)
+
+def _process(job,folder):
     global received
     received=0
     started=time.monotonic()
@@ -611,17 +765,23 @@ def process(job,folder):
     def finish():
         stats.update(seconds=round(time.monotonic()-started,3),download_payload_bytes=received,cache_hits=sorted(hits))
         if "ocr_runtime" in out:stats["gpu_peak_mib"]=out["ocr_runtime"]["gpu_peak_mib"]
+        out["account"]=profiles.active.get()
         out["stats"]=stats
         return out
     if job.get("mode")=="search":
         out=search_bilibili_videos(job,folder,hits)
         return finish()
-    if job.get("mode")=="my_bili":
+    if job.get("mode") in ("my_bili","interaction"):
         out=my_bilibili_feed(job,folder,hits)
         return finish()
-    bv,p,url_t=canonical_info(job["video"])
+    if job.get("mode")=="dynamic":
+        out=dynamic_post(job,folder,hits)
+        return finish()
+    try:bv,p,url_t=canonical_info(job["video"])
+    except (KeyError,ValueError):
+        raise Problem("invalid_link","需要有效 BV 号或视频链接，动态请用 read_dynamic。") from None
     url=f"https://www.bilibili.com/video/{bv}?p={p}"
-    session=Path("/var/lib/vision-media/session")
+    session=profiles.path()
     folder=cache_dir(bv,p,session,folder)
     cfg=dict(quiet=True,no_warnings=True,noplaylist=True,writesubtitles=True,proxy="",cachedir=False,
              socket_timeout=8,retries=1,extractor_retries=1,enable_file_urls=False)
@@ -650,7 +810,7 @@ def process(job,folder):
             ie.extract_formats=formats_with_backups
             if session.exists():
                 y.cookiejar.set_cookie(__import__("http.cookiejar",fromlist=["Cookie"]).Cookie(
-                    0,"SESSDATA",session.read_text(),None,False,".bilibili.com",True,True,"/",True,True,None,True,None,None,{}))
+                    0,"SESSDATA",profiles.session(),None,False,".bilibili.com",True,True,"/",True,True,None,True,None,None,{}))
             try:
                 data=y.extract_info(url,download=False,ie_key="BiliBili")
             except yt_dlp.utils.DownloadError:
@@ -666,12 +826,13 @@ def process(job,folder):
             tmp=folder/f"view-{os.getpid()}.part"
             fetch("https://api.bilibili.com/x/web-interface/view?bvid="+bv,tmp,5000000)
             data=json.loads(tmp.read_bytes())
-            if data["code"]!=0: raise ValueError("view unavailable")
+            upstream(data["code"])
             return data
         data=cached_json(folder/"view",view,hits,"view")["data"]
+        if p>len(data["pages"]):raise Problem("invalid_part","视频没有该分 P。")
         page=data["pages"][p-1]
         end=min(job["end"] or page["duration"],page["duration"])
-        if not 0<=job["start"]<end: raise ValueError("invalid interval")
+        if not 0<=job["start"]<end:raise Problem("invalid_interval","起点超出分 P 或区间为空。",duration=page["duration"])
         out=dict(bvid=bv,page=p,title=data["title"],duration=page["duration"],range=[job["start"],end],frames=[])
         if job["mode"]=="replies": px.replies(job,out,folder,fetch,hits,data["aid"])
         else: audience(job,out,folder,fetch,hits,page["cid"])
@@ -694,9 +855,11 @@ def process(job,folder):
         stop=min(duration,url_t+55.0)
         if stop-start<10:start=max(0.0,stop-15.0)
         auto_focused=True
-    if not 0<=start<stop<=duration<=7200: raise ValueError("invalid time")
+    if not 0<=start<stop<=duration:raise Problem("invalid_interval","起点应早于片尾和终点。",duration=duration,start=start,end=stop)
     out=dict(bvid=bv,page=p,title=info["title"][:300],uploader=info.get("uploader"),duration=duration,
              range=[start,stop],subtitle="没有可读取的字幕，不代表没有对白。",frames=[])
+    if (mode and start+job["seconds"]>duration and mode!="metadata") or (not mode and job["end"]>duration):
+        out["clamped_to_end"]=True
     if url_t is not None:
         out["url_timestamp"]=url_t
         if auto_focused: out["auto_focused_from_url_timestamp"]=True
@@ -714,7 +877,7 @@ def process(job,folder):
                         tmp=folder/f"view-{os.getpid()}.part"
                         fetch("https://api.bilibili.com/x/web-interface/view?bvid="+bv,tmp,5000000)
                         data=json.loads(tmp.read_bytes())
-                        if data["code"]!=0: raise ValueError("view unavailable")
+                        upstream(data["code"])
                         return data
                     vdata=cached_json(folder/"view",load_view,hits,"view")["data"]
                     c_url=_safe_cover_url(vdata.get("pic"))
@@ -782,18 +945,29 @@ def process(job,folder):
         failed.add(path)
         (folder/"meta-v4.json").unlink(missing_ok=True)
         raise MediaUnavailable(path.name)
-    def audio_path():
-        path=folder/"audio"
-        download(sorted(audio,key=lambda f:f.get("abr") or 9999),path,48_000_000)
+    tracks={}
+    def account_bytes(n):
+        global received
+        received+=n
+    def track(name,choices,limit):
+        if name in tracks:return tracks[name]
+        path=folder/name
+        if not choices:raise MediaUnavailable(name)
+        if not path.exists() and (duration>1200 or all(est_bytes(f)>limit for f in choices)):
+            urls=media_candidates([dict(f,filesize=0,filesize_approx=0) for f in choices],limit)
+            path=dash.Track(folder,name,urls,limit,start,stop,headers,hits,account_bytes)
+            stats.setdefault("range_streams",[]).append(name)
+        else:download(choices,path,limit)
+        tracks[name]=path
         return path
+    def audio_path():
+        return track("audio",sorted(audio,key=lambda f:f.get("abr") or 9999),48_000_000)
     def est_bytes(f):
         return f.get("filesize") or f.get("filesize_approx") or ((f.get("tbr") or 0)*125*duration)
     target_h=480 if duration>600 else 720
     video.sort(key=lambda f:(est_bytes(f)>165_000_000,abs(f["height"]-target_h),f.get("tbr") or 9999))
     def video_path():
-        path=folder/"video"
-        download(video,path,180_000_000)
-        return path
+        return track("video",video,180_000_000)
     if mode:
         out.pop("subtitle",None)
         out.pop("subtitle_source",None)
@@ -805,7 +979,7 @@ def process(job,folder):
             out.update(width=source.get("width"),height=source.get("height"),source_fps=source.get("fps"))
             return finish()
         if not 0<stop-start<=30.000001:
-            raise ValueError("clip duration")
+            raise Problem("clip_limit","音画读取单次最多 30 秒。")
         page_seconds=12 if mode=="mp4" else 30
         if mode in ("av","frames") and job["fps"]:
             page_seconds=job["frames"]/job["fps"]
@@ -920,8 +1094,11 @@ def process(job,folder):
     count=min(n,max(1,math.ceil(span*job["fps"]))) if job["fps"] else n
     samples=min(144,count*2) if job["mode"]=="keyframes" and not job["fps"] else count
     times=None
-    if mode and job.get("sampling")=="adaptive":
-        audio_file=folder/"audio" if "audio_range" in out else None
+    if isinstance(vpath,dash.Track) and span>180 and not job["fps"]:
+        samples=count=min(count,12)
+        out["sampling_note"]="长区间等距抽样，最多 12 个点，未覆盖点间内容。缩短至 180 秒内可自适应采样。"
+    elif mode and job.get("sampling")=="adaptive":
+        audio_file=audio_path() if "audio_range" in out else None
         boundaries=[t for t,_,text in rows if text.strip() and start<t<stop]
         count=samples=min(n,max(1,math.ceil(span*5)))
         try:
@@ -931,7 +1108,7 @@ def process(job,folder):
     elif job["mode"]=="adaptive" and not job["fps"]:
         try: audio_path()
         except Exception: pass
-        try: times,out["adaptive"]=adaptive(vpath,folder/"audio",ff,start,stop,n)
+        try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n)
         except Exception: out["adaptive"]={"fallback":"uniform"}
     crop=px.crop(job.get("region"))
     def extract_frame(t,size):
@@ -968,14 +1145,14 @@ def process(job,folder):
         try:
             audio_path()
             seconds=min(120,span)
-            pcm=array.array("h",ff(folder/"audio",start,"-t",str(seconds),"-ac","1","-ar","8000","-f","s16le"))
+            pcm=array.array("h",ff(audio_path(),start,"-t",str(seconds),"-ac","1","-ar","8000","-f","s16le"))
             pcm=pcm[:math.ceil(seconds*8000)]
             out["rms_dbfs_per_second_from_start"]=[round(10*math.log10(max(1,sum(x*x for x in block)/len(block))/32768**2),1)
                 for i in range(0,len(pcm),8000) if (block:=pcm[i:i+8000])]
         except Exception: out["audio"]="无法读取音频"
     if job.get("gemini"):
-        apath=folder/"audio"
-        g_video,g_audio,g_mime=_gemini_clip(vpath,apath if apath.exists() else None,start,span,True,folder)
+        apath=tracks.get("audio")
+        g_video,g_audio,g_mime=_gemini_clip(vpath,apath,start,span,True,folder)
         run_gemini(g_video,g_audio,g_mime,True)
     if job["fps"] and start+count/job["fps"]<stop-1e-6:
         out["next_frame_start"]=round(start+count/job["fps"],6)
@@ -985,9 +1162,8 @@ if __name__=="__main__":
     socket.getaddrinfo=public_dns
     with tempfile.TemporaryDirectory() as tmp:
         try: print(json.dumps(process(json.load(sys.stdin),Path(tmp)),ensure_ascii=False))
-        except MediaUnavailable as e:
-            sys.exit(41 if str(e)=="video" else 42)
         except Exception as e:
-            print(type(e).__name__,file=sys.stderr)
-            sys.exit(1)
-
+            issue=failure(e)
+            print(type(e).__name__,issue["error"],file=sys.stderr)
+            print(json.dumps(issue,ensure_ascii=False))
+            sys.exit(43)

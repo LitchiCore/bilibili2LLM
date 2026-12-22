@@ -92,7 +92,7 @@ class MediaTest(unittest.TestCase):
                          dict(bv="BV18sGgzFEz1",start=2,end=6,seconds=4)]:
                 self.assertTrue(rpc("tools/call",name="read_bilibili_media",arguments=args)["isError"])
             worker.assert_awaited_once()
-        for name in ("my_bilibili","watch_video","gemini_bilibili","edit_memory","read_bilibili_media"):
+        for name in ("my_bilibili","bilibili_home","propose_interaction","gemini_bilibili","edit_memory","read_bilibili_media"):
             self.assertTrue(rpc("tools/call",name=name,arguments={})["isError"])
         self.assertEqual(c.post("/token",data=refresh|dict(client_id=a.CLIENT,refresh_token=renewed["refresh_token"])).status_code,400)
         with patch.dict(a.CLIENTS,{a.CLIENT:a.REDIR},clear=True):
@@ -129,6 +129,13 @@ class MediaTest(unittest.TestCase):
         self.assertIn(1.4,adaptive["frame_times"])
         self.assertEqual(adaptive["adaptive"]["caption_boundaries"],1)
         self.assertNotIn("subtitle",adaptive)
+        job.update(start=2.4,seconds=1,fps=2,sampling="uniform")
+        tail=process("av")
+        self.assertTrue(tail["clamped_to_end"])
+        self.assertEqual(tail["range"],[2.4,3])
+        with wave.open(io.BytesIO(base64.b64decode(tail["wav"]))) as wav:
+            self.assertAlmostEqual(tail["audio_range"][1],2.4+wav.getnframes()/24000,places=5)
+        self.assertTrue(2.95<tail["audio_range"][1]<=3)
         self.assertNotIn("next_start",adaptive)
         with patch.object(media,"_gemini_clip",side_effect=AssertionError):
             (root/"video").unlink()

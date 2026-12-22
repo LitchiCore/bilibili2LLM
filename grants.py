@@ -1,4 +1,4 @@
-"""Shared grant storage. Local pairing does not need the OAuth service environment."""
+"""OAuth grant storage for the local service."""
 import hashlib, json, os, sqlite3, time
 
 DB = sqlite3.connect(os.environ["STATE_DIRECTORY"] + "/grants.sqlite", isolation_level=None)

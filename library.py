@@ -2,9 +2,8 @@
 import os, sqlite3, json, time, re, base64, secrets
 from media import srt_rows
 
-db=sqlite3.connect(os.path.join(os.environ["STATE_DIRECTORY"],"library.sqlite"))
-db.row_factory=sqlite3.Row
-db.executescript("""
+import profiles
+SCHEMA="""
 PRAGMA journal_mode=WAL;
 PRAGMA secure_delete=ON;
 PRAGMA foreign_keys=ON;
@@ -18,7 +17,42 @@ CREATE TABLE IF NOT EXISTS entries(
  UNIQUE(v,kind,identity));
 CREATE INDEX IF NOT EXISTS by_time ON entries(v,kind,t);
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,v TEXT,state TEXT,params TEXT,updated INTEGER);
-""")
+CREATE TABLE IF NOT EXISTS progress(
+ v TEXT PRIMARY KEY REFERENCES videos(v) ON DELETE CASCADE, position REAL, source TEXT,
+ updated INTEGER, thought TEXT DEFAULT '');
+"""
+
+class Library:
+    """Select a separate DB by request, including detached indexer jobs."""
+    def __init__(self):
+        self.connections={}
+        for name in profiles.PROFILES:
+            file="library.sqlite" if name=="owner" else "library-assistant.sqlite"
+            conn=sqlite3.connect(os.path.join(os.environ["STATE_DIRECTORY"],file))
+            conn.row_factory=sqlite3.Row
+            conn.executescript(SCHEMA)
+            self.connections[name]=conn
+    def current(self):return self.connections[profiles.active.get()]
+    def execute(self,*args):return self.current().execute(*args)
+    def __enter__(self):return self.current().__enter__()
+    def __exit__(self,*args):return self.current().__exit__(*args)
+    def close(self):
+        for conn in self.connections.values():conn.close()
+db=Library()
+
+def progress(v=""):
+    rows=db.execute("""SELECT p.*,d.title,d.duration FROM progress p JOIN videos d ON p.v=d.v
+      WHERE (?='' OR p.v=?) ORDER BY p.updated DESC,p.rowid DESC LIMIT 12""",(v,v))
+    return dict(account=profiles.active.get(),local_only=True,items=[dict(row) for row in rows])
+
+def set_progress(v,position,source,thought=""):
+    row=db.execute("SELECT duration FROM videos WHERE v=?",(v,)).fetchone()
+    if not row or not 0<=position<=row["duration"]:raise ValueError("需先读取该视频，位置不可超出片长")
+    db.execute("""INSERT INTO progress VALUES(?,?,?,?,?) ON CONFLICT(v) DO UPDATE SET
+        position=excluded.position,source=excluded.source,updated=excluded.updated,
+        thought=CASE WHEN excluded.source='manual' THEN excluded.thought ELSE progress.thought END""",
+        (v,position,source,int(time.time()),thought))
+
 def key(bv,page):
     if not re.fullmatch(r"BV[A-Za-z0-9]{10}",bv) or not 1<=page<=1000:raise ValueError("需要 BV 号和有效分 P")
     return f"{bv}:{page}"
@@ -59,6 +93,13 @@ def record(d,job,*,resume=True,scope=None):
                 if scope.startswith("c_"):d["continuation"]["cursor"]=scope
         if mode not in ("metadata","replies","audience"):
             add(v,"interval","tool",start,min(end,d.get("subtitle_next_start") or end) if mode=="info" else end,mode,detail)
+        # Analysis positions are local bookmarks, never Bilibili playback heartbeats.
+        if mode=="media" and d.get("audio_range"):
+            set_progress(v,min(d["duration"],d["audio_range"][1]),"audio_end")
+        elif (resume or mode=="media") and d["frames"]:
+            set_progress(v,max(t for t,_ in d["frames"]),"sample_point")
+        elif resume and d.get("sampling",{}).get("times_seconds"):
+            set_progress(v,max(d["sampling"]["times_seconds"]),"sample_point")
         stored=d["frames"] or d.get("representatives",[])
         for t,img in stored:
             add(v,"frame","video",t,t,"",job.get("region"),dump([t,job.get("region")]),base64.b64decode(img))

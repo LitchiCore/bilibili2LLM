@@ -53,6 +53,35 @@ print(rpc("initialize",protocolVersion="2025-11-25",capabilities={},clientInfo=d
 print([t["name"] for t in rpc("tools/list")["tools"]])
 def call(name,**kw):return rpc("tools/call",name=name,arguments=kw)["content"]
 import json,time
+if "--accounts" in sys.argv:
+    catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
+    assert "watch_video" not in catalog and c.post("/watch/tick",json={}).status_code==404
+    default=catalog["bilibili_home"]["inputSchema"]["properties"]["account"]["default"]
+    def account_call(name,**kw):
+        result=rpc("tools/call",name=name,arguments=kw)
+        assert not result.get("isError"),name
+        blocks=result["content"]
+        return json.loads(blocks[0]["text"]),blocks
+    for profile in ("owner","assistant"):
+        info,_=account_call("my_bilibili",kind="profile",account=profile)
+        assert info["logged_in"] and info["account"]==profile
+    home,_=account_call("bilibili_home",limit=4,covers=1)
+    assert home["account"]==default and home["items"]
+    post,blocks=account_call("read_dynamic",post="[动态](https://t.bilibili.com/1279779997335158805)",images=1)
+    assert post["attached"] and any(b["type"]=="image" for b in blocks)
+    err=rpc("tools/call",name="read_dynamic",arguments=dict(post="https://example.invalid"))
+    assert err["isError"] and json.loads(err["content"][0]["text"])["error"]=="invalid_link"
+    bv="BV1V71NzKEJ3"
+    def clip(**kw):return account_call("read_bilibili_media",video=bv,account="assistant",**kw)[0]
+    duration=clip(media="metadata")["duration"]
+    assert duration>7505
+    data=clip(start=7501,seconds=4,fps=1)
+    assert data["audio_range"]==[7501,7505] and len(data["frame_times"])==4
+    progress,_=account_call("viewing_progress",account="assistant",bv=bv)
+    assert progress["local_only"] and progress["items"][0]["position"]==7505
+    tail=clip(start=duration-3,seconds=8,fps=1)
+    assert tail["clamped_to_end"] and tail["range"][1]==duration and len(tail["frame_times"])==3
+    print("dual login, home, dynamic image, long DASH, tail, local position PASS",default,flush=True)
 if "--media" in sys.argv:
     import asyncio,subprocess,wave,imageio_ffmpeg
     from mcp.types import CallToolResult
@@ -217,7 +246,7 @@ if "--sheets" in sys.argv:
     print("sheets, zoom, pagination PASS",flush=True)
 if "--perception" in sys.argv:
     directory=call("vision_help")[0]["text"]
-    for topic in ("watch","visual","sampling","subtitles","audio","music","search","community","memory","performance"):
+    for topic in ("accounts","visual","sampling","subtitles","audio","music","search","community","memory","performance"):
         assert topic in directory and len(call("vision_help",topic=topic)[0]["text"])>70
     print("guide PASS",flush=True)
     def obj(name,**kw):

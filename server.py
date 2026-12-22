@@ -9,7 +9,7 @@ from mcp.server.fastmcp import FastMCP,Image
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations,AudioContent,EmbeddedResource,BlobResourceContents
 import auth as a
-import watch, library, timeline, indexer, tools_vision, asyncio, sheets
+import profiles, library, timeline, indexer, tools_vision, asyncio, sheets
 from contextlib import asynccontextmanager
 
 GEMINI_TOOLS={
@@ -25,9 +25,9 @@ def aliases(props):
     if "bv" in props:
         yield "video","bv",dict(type="string",pattern=BV_PATTERN)
     if "start" in props and "end" in props:
-        yield "seconds","end",dict(type="number",exclusiveMinimum=0,maximum=7200)
+        yield "seconds","end",dict(type="number",exclusiveMinimum=0,maximum=864000)
     if "start" in props and "seconds" in props:
-        yield "end","seconds",dict(type="number",exclusiveMinimum=0,maximum=7200)
+        yield "end","seconds",dict(type="number",exclusiveMinimum=0,maximum=864000)
 
 def normalize(props,args):
     args=dict(args)
@@ -45,7 +45,7 @@ def normalize(props,args):
             if start is None:
                 if props["start"].get("default")==0:start=0
                 else:raise ValueError("使用 end 时请指定 start")
-            if any(type(t) not in (int,float) or not 0<=t<=7200 for t in (value,start)):
+            if any(type(t) not in (int,float) or not 0<=t<=864000 for t in (value,start)):
                 raise ValueError("时间必须是有效秒数")
             value=round(start+value if field=="end" else value-start,9)
             if value<=(start if field=="end" else 0):raise ValueError("时间范围为空")
@@ -55,9 +55,15 @@ def normalize(props,args):
 def light_call(name,args):
     if name=="analyze_bilibili":return args.get("mode")=="audience"
     if name=="read_bilibili_media":return args.get("media")=="metadata"
-    if name=="watch_video":return args.get("action","status") in ("status","shared")
     if name=="video_timeline":return args.get("collect",False) is False
     return name not in {"watch_next","scan_text","audio_features","scene_changes","music_features","gemini_bilibili"}
+
+DEFAULT=os.environ.get("B2L_DEFAULT_ACCOUNT","owner")
+if DEFAULT not in profiles.PROFILES:raise ValueError("Invalid B2L_DEFAULT_ACCOUNT")
+PROFILE_TOOLS={"my_bilibili","read_dynamic","search_bilibili","analyze_bilibili","read_bilibili_media",
+    "video_metadata","music_features","audio_features","scene_changes","scan_text","comment_replies",
+    "video_timeline","video_coverage","video_memory","watch_next","search_video","edit_memory",
+    "index_video","index_status","cancel_index","viewing_progress","report_progress","bilibili_home","gemini_bilibili"}
 
 class MediaServer(FastMCP):
     def gemini_client(self):
@@ -77,10 +83,20 @@ class MediaServer(FastMCP):
                 if field in schema.get("required",[]):
                     schema["required"]=[key for key in schema["required"] if key!=field]
                     props[alias]["description"]+=f" One of {field} or {alias} is required."
+            if tool.name in PROFILE_TOOLS and not self.gemini_client():
+                props["account"]=dict(type="string",enum=list(profiles.PROFILES),default=DEFAULT,
+                    description="Isolated Bilibili login, recommendations and local memory. Keep consistent. Use owner only when requested.")
             tool.inputSchema=dict(schema,properties=props)
         return tools
 
     async def call_tool(self,name,arguments):
+        arguments=dict(arguments)
+        account=arguments.pop("account","assistant" if name=="propose_interaction" else DEFAULT)
+        if account not in profiles.PROFILES or (account!=DEFAULT and (self.gemini_client() or name not in PROFILE_TOOLS|{"propose_interaction"})):
+            raise ValueError("无权选择该账号")
+        if name=="propose_interaction":
+            if account!="assistant":raise ValueError("互动仅限独立助手账号")
+            account="assistant"
         tool=self._tool_manager.get_tool(name)
         if tool:arguments=normalize(tool.parameters["properties"],arguments)
         if self.gemini_client():
@@ -88,14 +104,18 @@ class MediaServer(FastMCP):
                 raise ValueError("This client requires an explicit video and a permitted read tool.")
         delay=limited("light",90) if light_call(name,arguments) else limited("media",60)
         if delay:return tools_vision.retry_error(429,delay)
-        return await super().call_tool(name,arguments)
+        token=profiles.active.set(account)
+        try:
+            return await super().call_tool(name,arguments)
+        finally:
+            profiles.active.reset(token)
 
 mcp=MediaServer("bilibili2LLM",stateless_http=True,json_response=True,max_request_body_size=65536,
     instructions=(
         "For voice, singing, sound effects or timing use read_bilibili_media with audio or av when supported. "
         "For continuous speech with sparse frames choose sampling=adaptive. Inspect all media blocks including content_items. "
         "Only describe sound you received. Fall back to audio_features, captions and images for incompatible hosts. "
-        "Use mp4 only with embedded video support. For just now or 刚才 use watch_video when available. "
+        "Use mp4 only with embedded video support. Use bilibili_home for personalized recommendations. Keep the same account across calls. Use read_dynamic for Bilibili posts. Never claim that a pending interaction was executed. "
         "Search Bilibili with search_bilibili and inspect BVs with analyze_bilibili. Use my_bilibili for personal lists when available. "
         "For casual chat respond naturally. Choose sampling density by question, zoom or revisit uncertain moments. "
         "Read grids left to right then down. Continue with watch_next and continuation.cursor when available. "
@@ -110,7 +130,7 @@ security={"securitySchemes":[{"type":"oauth2","scopes":[a.SCOPE]}]}
 
 @mcp.tool(annotations=read,meta=security,structured_output=False)
 async def analyze_bilibili(video:Annotated[str,Field(max_length=2048)],mode:Literal["info","sample","keyframes","adaptive","audience"]="adaptive",
-    start:Annotated[float,Field(ge=0,le=7200)]=0,end:Annotated[float,Field(ge=0,le=7200)]=0,
+    start:Annotated[float,Field(ge=0,le=864000)]=0,end:Annotated[float,Field(ge=0,le=864000)]=0,
     frames:Annotated[int,Field(ge=1,le=96)]|None=None,width:Literal[320,480,720,960]=480,
     fps:Annotated[float,Field(ge=0,le=30)]=0,subtitles:Literal["auto","platform","local","ocr","none"]="auto",
     community:Literal["auto","none","danmaku","comments","both"]="auto",
@@ -120,7 +140,7 @@ async def analyze_bilibili(video:Annotated[str,Field(max_length=2048)],mode:Lite
     comment_images:Annotated[int,Field(ge=0,le=6)]=0,image_offset:Annotated[int,Field(ge=0,le=2000)]=0,region:list[float]|None=None,
     subtitle_fps:Literal[2,3,4]=2,subtitle_region:list[float]|None=None,
     layout:Literal["auto","single","2x2","4x4","mixed"]="auto",
-    focus_time:Annotated[float,Field(ge=0,le=7200)]|None=None,
+    focus_time:Annotated[float,Field(ge=0,le=864000)]|None=None,
     detail_frames:Annotated[int,Field(ge=1,le=8)]=8,detail_fps:Annotated[float,Field(ge=1,le=30)]=12,
     cover:bool=False):
     """Read BV, URL (incl. /list/, ?t=, App share text), or short links (b23.tv / bili2233.cn). Whole-video links with ?t= auto-focus around that moment. Returns description, tags, chapters, cover_url (pass cover=true to also attach the cover JPEG), and frames (auto scales up to 64; 1-16 returns singles; 2x2/4x4/mixed caps 32/96/64+8 details). Optional region=[left,top,right,bottom] for zoom. subtitles='auto' prefers platform captions, then local Whisper (180s), then OCR if silent; use 'ocr' for burned-in caption checks or 'none' to skip. community='auto' attaches 15 spread danmaku in range plus top 5 hot comments on whole-video shares; use 'danmaku'/'comments'/'both' for full paging."""
@@ -134,34 +154,30 @@ async def analyze_bilibili(video:Annotated[str,Field(max_length=2048)],mode:Lite
 
 @mcp.tool(annotations=read,meta=security,structured_output=False)
 async def read_bilibili_media(
-    video:Annotated[str,Field(min_length=1,max_length=2048)]|None=None,
+    video:Annotated[str,Field(min_length=1,max_length=2048)],
     media:Literal["av","audio","frames","mp4","metadata"]="av",
-    start:Annotated[float,Field(ge=0,lt=7200,allow_inf_nan=False)]|None=None,
+    start:Annotated[float,Field(ge=0,lt=864000,allow_inf_nan=False)]|None=None,
     seconds:Annotated[float,Field(ge=.1,le=30,allow_inf_nan=False)]=8,
     fps:Annotated[float,Field(ge=.1,le=30,allow_inf_nan=False)]=2,
     width:Literal[320,480,720,960]=480,region:list[float]|None=None,
     sampling:Literal["uniform","adaptive"]="uniform",
     max_frames:Annotated[int,Field(ge=1,le=16)]=16):
-    """Read av (WAV + JPEGs), audio, frames, metadata or embedded mp4. Omit video for recent playback. For uninterrupted audio with sparse visuals use sampling='adaptive' over up to 30 s, selecting at most max_frames by scene, movement, caption and sound changes. Uniform uses fps and pages at max_frames via next_start. Adaptive ignores fps. Reads add to video_coverage without moving watch_next. Only claim to hear received audio."""
+    """Read av (WAV + JPEGs), audio, frames, metadata or embedded mp4. Pass a video link or BV. For uninterrupted audio with sparse visuals use sampling='adaptive' over up to 30 s, selecting at most max_frames by scene, movement, caption and sound changes. Uniform uses fps and pages at max_frames via next_start. Adaptive ignores fps. Reads add to video_coverage without moving watch_next. Only claim to hear received audio."""
     if sampling=="adaptive" and media not in ("av","frames"):
         raise ValueError("自适应采样适用于 av 和 frames")
     if region is not None:
         if media not in ("av","frames"):return ["region 仅适用于 av 和 frames。"]
         from perception import region_box
         region_box(region)
-    if video is None:
-        if start is not None:return ["指定 start 时请同时提供视频。"]
-        try: point,start,end=watch.last_interval(seconds)
-        except ValueError as exc:return [str(exc)]
-        video=f"https://www.bilibili.com/video/{point['bv']}?p={point['page']}"
-        seconds=end-start
+    if not video:raise ValueError("请提供视频 BV 号或链接")
     return await analyze(dict(video=video,mode="media",media=media,start=start or 0,
-        use_url_time=start is None and media!="metadata",end=7200,seconds=seconds,
+        use_url_time=start is None and media!="metadata",end=864000,seconds=seconds,
         width=width,region=region,fps=0 if sampling=="adaptive" else fps,
         frames=max_frames,layout="single",sampling=sampling,
         subtitles="platform" if sampling=="adaptive" else "none",community="none"))
 
 async def fetch_worker(job,*,background=False):
+    job=dict(job,account=profiles.active.get())
     headers={"X-Vision-Priority":"background"} if background else None
     try:
         async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds="/run/vision-media/api.sock"),timeout=100) as c:
@@ -175,14 +191,15 @@ async def analyze(job,keyword="",*,scope=None):
         if layout in sheets.LIMITS and (job.get("frames") or 0)>sheets.LIMITS[layout]:
             return [f"{layout} 最多 {sheets.LIMITS[layout]} 帧，请减少 frames 或改用 4x4。"]
         focus=job.get("focus_time")
-        if focus is not None and (layout!="mixed" or not job["start"]<=focus<(job["end"] or 7200)):
+        if focus is not None and (layout!="mixed" or not job["start"]<=focus<(job["end"] or 864000)):
             return ["focus_time 仅用于 mixed，须为请求区间内的原视频绝对秒数。"]
     r=await fetch_worker(job)
     if r.status_code in (429,503,504):return tools_vision.retry_error(r.status_code)
     if r.status_code==422 and r.headers.get("content-type","").startswith("application/json"):
+        if r.json().get("message"):return tools_vision.tool_error(r.json())
         stream={"video_stream":"视频","audio_stream":"音频"}.get(r.json().get("error"))
         if stream:return [f"视频信息已解析，但{stream}流下载失败或超过大小限制。可稍后重试，或先用 mode=info、subtitles=platform 读取可用字幕。"]
-    if r.status_code!=200: return ["无法读取视频。请检查 BV 号、分 P、登录权限、大小及时间范围，或稍后重试。"]
+    if r.status_code!=200:return tools_vision.worker_error(r)
     data=r.json()
     wav=data.pop("wav",None)
     mp4=data.pop("mp4",None)
@@ -233,12 +250,12 @@ if os.getenv("VISION_GEMINI")=="1":
     @mcp.tool(meta=security,structured_output=False,annotations=ToolAnnotations(
         readOnlyHint=True,destructiveHint=False,openWorldHint=True))
     async def gemini_bilibili(video:Annotated[str,Field(max_length=2048)],
-            start:Annotated[float,Field(ge=0,le=7190)]=0,
+            start:Annotated[float,Field(ge=0,le=863997)]=0,
             seconds:Annotated[float,Field(ge=3,le=60)]=30,
             focus:Annotated[str,Field(max_length=240)]="",
             include_video:bool=True):
         """Multimodal ear & rhythm assistant powered by Google Gemini (3-60s). include_video=true sends compact MP4+audio; include_video=false uses strict audio-only mode (no video download or frames). Use for voice tone, singing, laughter/emotion, BGM vibe, sound effects, or beat-sync. Costs daily quota."""
-        job=dict(video=video,start=start,end=min(7200,start+seconds),
+        job=dict(video=video,start=start,end=min(864000,start+seconds),
                  mode="sample" if include_video else "info",
                  subtitles="platform",community="none",
                  gemini=True,gemini_focus=focus,gemini_video=include_video)
@@ -264,39 +281,6 @@ def verify_vision(digits:str)->str:
     """Verify the digits you actually saw in vision_check. Never guess."""
     return "MATCH" if a.get("probe",digits,True) else "NO MATCH"
 
-@mcp.tool(annotations=read,meta=security,structured_output=False)
-async def watch_video(action:Literal["status","recent","nearby","shared"]="status",
-    seconds:Annotated[float,Field(ge=.1,le=180)]=10,offset:Annotated[float,Field(ge=-7200,le=7200)]=0,
-    frames:Annotated[int,Field(ge=1,le=96)]|None=None,fps:Annotated[float,Field(ge=0,le=30)]=0,
-    width:Literal[320,480,720,960]=720,region:list[float]|None=None,danmaku:bool=True,
-    subtitles:Literal["auto","platform","local","ocr","none"]="auto",
-    layout:Literal["auto","single","2x2","4x4","mixed"]="auto",
-    focus_time:Annotated[float,Field(ge=0,le=7200)]|None=None,
-    detail_frames:Annotated[int,Field(ge=1,le=8)]=8,detail_fps:Annotated[float,Field(ge=1,le=30)]=12):
-    """Read user-authorized playback. recent = last continuous played seconds (falls back to pause window if paused), nearby = centered on current position. Paused state stays replayable for 30 min. Offset shifts replay. Includes subtitles and nearby danmaku by default (pass subtitles='none' or danmaku=false to skip). shared returns the explicitly shared still (valid 5 min). Never controls playback."""
-    s=watch.current(seconds)
-    if action=="status": return [json.dumps(s,ensure_ascii=False)]
-    if action=="shared":
-        if not s.get("shared_frame"):
-            return ["没有用户主动分享的有效画面，但同步在线，可用 watch_video(action='nearby') 回看当前进度。"] if s.get("can_replay") else ["没有用户主动分享的有效画面"]
-        return [json.dumps(s["shared_frame"]),Image(data=watch.state["shot"],format="jpeg")]
-    if not s.get("can_replay"): return ["同步未启用或状态已过期"]
-    if action=="recent":
-        try: point,left,right=watch.last_interval(seconds)
-        except ValueError as exc: return [str(exc)]
-    else:
-        point=s
-        left,right=s["position"]-seconds/2,s["position"]+seconds/2
-    if right+offset<=0: return ["请求位于视频开头之前"]
-    job=dict(video=f"https://www.bilibili.com/video/{point['bv']}?p={point['page']}",
-        mode="sample",start=max(0,left+offset),end=right+offset,frames=frames,width=width,fps=fps,
-        subtitles=subtitles,community="danmaku" if danmaku else "none",region=region,layout=layout,
-        focus_time=focus_time,detail_frames=detail_frames,detail_fps=detail_fps)
-    label=f"最后一次暂停位置，{s['age_seconds']} 秒前上报，非实时。" if s["status"]=="stale" else ""
-    result=await analyze(job)
-    if not isinstance(result,list):return result
-    return [label+"基于已同步进度从视频源回看，并非浏览器截屏。",*result]
-
 tools_vision.register(mcp,read,security,analyze,fetch_worker)
 app=mcp.streamable_http_app()
 original_lifespan=app.router.lifespan_context
@@ -304,18 +288,12 @@ original_lifespan=app.router.lifespan_context
 async def lifespan(app):
     async with original_lifespan(app) as original:
         task=asyncio.create_task(indexer.run(lambda job: fetch_worker(job,background=True)))
-        async def cleanup():
-            while True:
-                watch.expire()
-                await asyncio.sleep(2)
-        cleaner=asyncio.create_task(cleanup())
         try:yield original
         finally:
             task.cancel()
-            cleaner.cancel()
-            await asyncio.gather(task,cleaner,return_exceptions=True)
+            await asyncio.gather(task,return_exceptions=True)
 app.router.lifespan_context=lifespan
-app.router.routes[:0]=a.routes+watch.routes
+app.router.routes[:0]=a.routes
 buckets=collections.defaultdict(collections.deque)
 def limited(name,n):
     q=buckets[name]
@@ -341,9 +319,7 @@ class Guard:
         if r.headers.get("host")!=a.HOST or len(scope["query_string"])>8192: error=Response(status_code=400)
         elif r.headers.get("x-forwarded-proto","https")!="https" or '"scheme":"http"' in r.headers.get("cf-visitor",""):
             error=RedirectResponse(a.ISS+path,308) if r.method in ("GET","HEAD") and path in {"/mcp",a.META,a.META+"/mcp","/.well-known/oauth-authorization-server"} else Response(status_code=403)
-        elif r.method=="POST" and (not r.headers.get("content-length","").isdigit() or int(r.headers["content-length"])>(500000 if path=="/watch/tick" else 65536)): error=Response(status_code=413)
-        elif path in ("/watch/pair","/watch/tick","/watch/pause","/watch/disconnect"):
-            if limited(path,12 if path=="/watch/pair" else 240): error=Response(status_code=429)
+        elif r.method=="POST" and (not r.headers.get("content-length","").isdigit() or int(r.headers["content-length"])>65536): error=Response(status_code=413)
         elif path=="/mcp":
             scheme,_,token=r.headers.get("authorization","").partition(" ")
             claims=a.get("access",token)

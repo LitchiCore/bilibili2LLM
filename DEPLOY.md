@@ -41,28 +41,44 @@ curl -i "$BASE/mcp"  # 未携带令牌应返回 401
 
 在支持自定义 MCP 的 ChatGPT 客户端填写 `https://你的域名/mcp`，选择 OAuth 和 CIMD。在自己的域名核对授权范围并使用 B2L_OWNER 和独立密码登录。只读用 video:read，主动编辑记忆和建立索引另需 memory:write。更新工具参数后在客户端刷新工具。客户端必须匹配 [auth.py](auth.py) 中配置的身份和回调。
 
-## 3. 可选的 B 站登录与共同观看
+<a id="accounts"></a>
+
+## 3. 扫码登录和人工审核
 
 公开内容可先尝试匿名读取。个人列表和部分媒体需要本人有权使用的账号。在 Windows 安装 Python、Tk、Pillow 和 OpenSSH，事先通过正常 SSH 登录核实服务器主机密钥、配置 SSH 别名和密钥登录。
 
 ```powershell
-pythonw login.pyw my-ssh-alias
+pythonw login.pyw my-ssh-alias owner
+pythonw login.pyw my-ssh-alias assistant
 ```
 
-登录窗口临时请求远程 sudo 密码。确认目标主机后用 B 站 App 扫码，登录完成后会话写入服务器 `/var/lib/vision-media/session`。凭据过期时重新登录。设备配对和浏览器扩展另见 [共同观看](WATCH.md)。
+登录窗口临时请求远程 sudo 密码。确认目标主机后用 B 站 App 扫码，登录完成后会话写入服务器 `/var/lib/vision-media/session`。凭据过期时重新登录。先完成 owner 登录，再用另一个账号扫码 assistant。后者单独保存于 `/var/lib/vision-media/session-assistant.json`。服务器核对两个账号的 UID，拒绝相同账号。助手未登录时不会改用主账号。
+
+单账号安装默认 owner。双账号可在 `/etc/vision/features.env` 中设置 `B2L_DEFAULT_ACCOUNT=assistant`，重启 bilibili2LLM-api 后刷新客户端工具。相关工具可用 account 显式选定账号。两套登录、推荐、缓存、观察库和续看位置分别保存。同一 OAuth 用户可以选择两者，请勿授权给其他人。
+
+`viewing_progress` 查本地位置。`report_progress` 记录秒数和可选感想。服务不调用 B 站播放心跳接口。普通读取仍可能产生平台访问记录。
+
+`propose_interaction` 需要 memory:write，限助手申请点赞、投一币、收藏或关注视频作者。申请有效期 24 小时。MCP 不提供批准接口。Windows 用户通过已验证的 SSH 别名进入终端逐条审核。
+
+```powershell
+.\review.ps1 my-ssh-alias
+.\review.ps1 my-ssh-alias 0123456789abcdef
+```
+
+第二条命令用实际申请 ID 替换示例。核对账号、目标、理由和平台规则，输入 `approve <id>` 才会发出一条请求。投币会花一枚硬币。输入 `reject <id>` 拒绝，直接回车保留。发送结果不明时先在平台核对，勿重复申请。也可在服务器运行 `sudo -u vision-media /opt/bilibili2LLM/.venv/bin/python -B /opt/bilibili2LLM/interactions.py`。队列数据库位于 `/var/lib/vision-media/review.sqlite`，访问时清理 30 天前的记录。
 
 ## 授权和边界
 
 - OAuthLib 授权码流程，固定 ChatGPT CIMD 和精确回调 https://chatgpt.com/connector_platform_oauth_redirect ，S256 PKCE、state、iss、单次防伪表单、同源检查及 Secure/HttpOnly Cookie。无注册、动态注册或任意回调。只接受本服务资源，必须含 video:read，可选 memory:write。发现地址为 /.well-known/oauth-authorization-server、/.well-known/oauth-protected-resource 和 /.well-known/oauth-protected-resource/mcp。无有效令牌的 /mcp 返回 401 与 WWW-Authenticate。
 - 授权码 90 秒、访问令牌 15 分钟、刷新令牌每次更新后有效 30 天。SQLite 记录令牌摘要与发行者、受众、用户、客户端和范围。旧刷新令牌不能再次使用。所有授权由本机管理员集中撤销。服务不提供公开用户管理。连接了本人账号的客户端可以读取本人 B 站会话可访问的视频，请勿共享登录或将插件授权给他人。
-- 每分钟全局 8 次登录提交、各 40 次授权和令牌请求、180 次已认证 MCP 请求。工具调用另按每分钟轻量 90 次、媒体 60 次分别计数。轻量池并行 3 个，重媒体串行且最多 8 个排队，最多 20 个不同任务，等待上限 20 秒。相同媒体工作请求合并，跟随者返回 stats.coalesced。遇到限流可按 retry_after_ms 等待。工作进程上限 75 秒，视频最长 2 小时，单条视频流最多 180 MB，音频 48 MB。完整流下载会使长视频即使只看短片段也可能超限。网络、版权、地区、账号和 B 站风控可能影响结果。
+- 每分钟全局 8 次登录提交、各 40 次授权和令牌请求、180 次已认证 MCP 请求。工具调用另按每分钟轻量 90 次、媒体 60 次分别计数。轻量池并行 3 个，重媒体串行且最多 8 个排队，最多 20 个不同任务，等待上限 20 秒。相同媒体工作请求合并，跟随者返回 stats.coalesced。遇到限流可按 retry_after_ms 等待。工作进程上限 75 秒，请求时间坐标最多 864000 秒。超过 20 分钟或整轨超预算时优先读取 DASH 分段，需要可用的 sidx 和 HTTP 206。每次视频下载上限 180 MB，音频 48 MB。网络、版权、地区、账号和 B 站风控可能影响结果。
 - 限制输入域名、重构 URL、限制 DNS 实际连接结果为公网、限定 443/8082、下载禁止自动重定向、FFmpeg 仅使用本地 MOV/MP4 输入。systemd 进一步限制私网、文件系统、能力、CPU 和内存。/var/cache/vision-media 按 BV、分 P 和会话版本隔离，包含选择的原始视频流（优先约 720p）、音频流、JPEG、平台数据、转写和请求结果。文件复用期 30 分钟，清理目标 2 GB，任务前后及空闲每两分钟检查；活跃写入会短时超过目标。观察历史与笔记独立保存在持久库。
 
 ## Gemini CLI 作为 MCP 客户端
 
 预留配置默认关闭。需要时在 /etc/vision/features.env 增加独立一行 `BILIBILI2LLM_GEMINI_CLI=1` 并重启 bilibili2LLM-api。先将样例中的三处 `mcp.example.invalid` 替换为自己的域名，再将 [配置样例](gemini-mcp.example.json) 中的 mcpServers 条目合并到个人 ~/.gemini/settings.json。启动 Gemini CLI 后用 `/mcp auth bilibili2LLM` 在本机浏览器登录，回调固定为 http://localhost:18766/oauth/callback 。客户端需支持 S256 PKCE、resource 和固定回调。关闭开关并重启可立即拒绝该客户端的凭据。
 
-该客户端仅可用 video:read，服务端限定为站内搜索、指定视频的媒体与分析、评论回复和帮助共 10 个工具。个人列表、共同观看、记忆管理和云端代分析均不开放。用户向 Gemini 提交的工具结果受客户端数据与计费设置约束。另有独立的可选 Gemini 云端分析后端，见下文。[Gemini CLI MCP 文档](https://geminicli.com/docs/tools/mcp-server/)
+该客户端仅可用 video:read，服务端限定为站内搜索、指定视频的媒体与分析、评论回复和帮助共 10 个工具。个人列表、动态、互动、记忆管理和云端代分析均不开放。用户向 Gemini 提交的工具结果受客户端数据与计费设置约束。另有独立的可选 Gemini 云端分析后端，见下文。[Gemini CLI MCP 文档](https://geminicli.com/docs/tools/mcp-server/)
 
 ## 本地语音识别
 
@@ -89,9 +105,11 @@ sudo -u vision-media env VISION_GPU_TEST=1 .venv/bin/python -B -m unittest -v te
 sudo .venv/bin/python check.py --public --media --adaptive
 ```
 
+双账号配置完成后可加 `--accounts` 验证两侧登录、默认推荐、公开动态配图、长视频分段和本地进度。测试会在助手观察库留下样本位置，不会发送互动请求。
+
 check.py 交互输入独立密码，真实调用 B 站并执行两次授权。不要频繁运行以免触发全局限流。日志不应记录请求体、Cookie、原始授权 URL 或令牌。故障时按顺序检查 DNS、发现端点、MCP 401、systemd、工作进程权限及 B 站会话。502 优先查隧道和本地端口。403 检查同源、登录表单是否过期。429 等待一个限流窗口。
 
-运行 `sudo .venv/bin/python admin.py` 后接单个动作。password 交互修改密码并撤销全部授权，请同步更新私密笔记。revoke 撤销所有会话，需重新连接。clear 清除结果缓存。logout 清除本地 B 站会话和缓存，如需在平台撤销请同时管理 B 站登录设备。这些操作会短暂重启对应服务。
+运行 `sudo .venv/bin/python admin.py` 后接单个动作。password 交互修改密码并撤销全部授权，请同步更新私密笔记。revoke 撤销所有会话，需重新连接。clear 清除结果缓存。logout --account assistant 或 logout --account owner 清除指定的本地 B 站会话和共享短期缓存，如需在平台撤销请同时管理 B 站登录设备。这些操作会短暂重启对应服务。
 
 回滚版本时还原旧源码和 requirements.lock 再安装。完整下线仅移除本应用对应的反向代理路由及子域名 DNS，随后执行 `sudo systemctl disable --now bilibili2LLM-api bilibili2LLM-media bilibili2LLM-asr.socket bilibili2LLM-sense.socket`。切勿停用共用 cloudflared。密钥、会话、令牌数据库和缓存均不得提交仓库。
 
