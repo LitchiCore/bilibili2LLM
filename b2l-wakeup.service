@@ -1,0 +1,38 @@
+[Unit]
+Description=Check the bound assistant DM thread for new incoming messages
+After=network-online.target
+ConditionPathExists=/etc/vision/wake.env
+
+[Service]
+Type=oneshot
+User=vision-media
+Group=vision-media
+WorkingDirectory=/opt/bilibili2LLM
+EnvironmentFile=/etc/vision/wake.env
+EnvironmentFile=-/etc/vision/features.env
+EnvironmentFile=-/etc/vision/wake-binding.env
+LoadCredential=smtp_key:/etc/vision/wake.smtp
+StateDirectory=b2l-wakeup
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/bilibili2LLM/.venv/bin/python -B dm_wakeup.py
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/var/lib/vision-media/session -/var/lib/vision-media/assistant-im.json
+InaccessiblePaths=-/var/lib/vision-api -/run/vision-media -/run/vision-asr.sock -/run/vision-sense.sock
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10 127.0.0.0/8 ::1/128
+IPAddressAllow=127.0.0.53/32 127.0.0.1/32
+MemoryMax=384M
+TasksMax=32
+LimitCORE=0

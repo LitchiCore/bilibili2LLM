@@ -18,6 +18,7 @@ install -d -m 0700 /etc/vision
 install -d -m 0700 -o vision-media -g vision-api /var/lib/vision-media
 install -d -m 0700 -o vision-api -g vision-api /var/lib/vision-api
 install -m 0644 *.py *.service *.socket gemini-mcp.example.json requirements.lock gpu.lock sense.lock install-music.sh install-sense.sh install-gpu.sh deploy.sh "$dst/"
+bash install-wakeup.sh
 cd "$dst"
 test -x .venv/bin/python || uv venv --python /usr/bin/python3 .venv
 uv pip sync --python .venv/bin/python requirements.lock

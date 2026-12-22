@@ -13,6 +13,10 @@ whisper-large-v3/
 BV*-弹幕.txt
 .env
 *.env
+wake.smtp
+wake.smtp.*
+wake.env.*
+wake-binding.env*
 *.sqlite*
 *.log
 *.cookie*

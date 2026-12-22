@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new messages once per minute
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
