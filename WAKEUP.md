@@ -22,6 +22,7 @@ sudo systemctl is-active b2l-wakeup.timer    # 初装应为 inactive，退出码
 ```bash
 sudo systemd-run --quiet --wait --pipe --collect \
   -p User=vision-media -p WorkingDirectory=/opt/bilibili2LLM \
+  -p EnvironmentFile=/etc/vision/wake.env \
   -p EnvironmentFile=/etc/vision/features.env \
   -p EnvironmentFile=-/etc/vision/wake-binding.env \
   -p 'InaccessiblePaths=-/var/lib/vision-media/session -/var/lib/vision-media/assistant-im.json' \
@@ -44,8 +45,20 @@ sudoedit /etc/vision/wake.env /etc/vision/wake.smtp
 | B2L_WAKE_FROM | 专用发件地址 |
 | B2L_WAKE_TO | 连接到目标 ChatGPT 的收件地址 |
 | B2L_WAKE_USER | 可选登录名，默认使用发件地址 |
+| B2L_WAKE_HOURLY_LIMIT | 滚动 1 小时内的最大发送尝试次数，默认 12 |
+| B2L_WAKE_DAILY_LIMIT | 滚动 24 小时内的最大发送尝试次数，默认 60 |
 
 `wake.smtp` 只填一行 SMTP 专用凭据，不带变量名或引号。systemd 通过 LoadCredential 提供该文件。首次安装创建空文件。发件人和收件人建议分开，使用可访问的外部 SMTP 服务。此单元限制对内网地址的访问。
+
+使用网易 163 发送时，主机填 smtp.163.com，发件地址和登录名填同一个完整 163 地址，收件人保留 Gmail 地址。凭据使用网易邮箱的 SMTP 客户端授权码。更换服务商前暂停定时器并确认单次任务已退出，复核新配置后恢复。
+
+## 限额与重启
+
+两个限额同时生效，取值为 1 至 6 位十进制非负整数。任一设为 0 都会暂停发信。格式错误时拒绝发信。编辑 /etc/vision/wake.env 后下一次单次任务会读取新值。修改限额不会清空此前的记录。
+
+发信前先在 SQLite 提交时间戳。失败、超时和重试均计入额度，避免 SMTP 已接收但客户端未获确认时出现无限重发。达到任一上限后返回 rate_limited，保留上次扫描位置。额度恢复后再合并仍可见的入站消息。窗口按经过的秒数计算，不在整点或零点清空。没有可发送消息的检查不占额度。
+
+启用后使用 systemctl is-enabled b2l-wakeup.timer 和 systemctl is-active b2l-wakeup.timer 核对开机启动和调度。单次服务正常退出时显示 inactive，下一次由定时器调用。重启服务不会重置已处理序号、冷却、退避或限额。保留状态数据库，避免再次建立基线或重置预算。
 
 ## 后续联调
 
@@ -60,5 +73,5 @@ sudoedit /etc/vision/wake.env /etc/vision/wake.smtp
 
 - 定时器启动约 10 秒后检查，之后按上轮结束加 60 秒调度。发信冷却期 120 秒，冷却期内跳过读取，新消息在之后的轮次合并。忽略助手发出的消息、通知和已撤回消息。
 - 每轮最多检查 6 页，每页 20 条。无法定位、会话失效或读信失败时不推进消息序号。读取和发送异常按 120 秒起指数退避，最长 3600 秒。缺少账号绑定等启动错误需修正配置。
-- 本地 `/var/lib/b2l-wakeup/state.sqlite` 只记录账号对、扫描序号、发送时间和重试状态。相同入站序号的重试使用相同事件编号。发信超时、接受后进程中断等情况仍可能重复投递，收件端需去重。成功发送不证明 ChatGPT 已处理。
+- 本地 `/var/lib/b2l-wakeup/state.sqlite` 只记录账号对、扫描序号、发送时间、重试状态和限额时间戳。相同入站序号的重试使用相同事件编号。发信超时、接受后进程中断等情况仍可能重复投递，收件端需去重。成功发送不证明 ChatGPT 已处理。
 - 用 `sudo systemctl disable --now b2l-wakeup.timer` 停止调度，再用 `sudo systemctl stop b2l-wakeup.service` 停止正在运行的单次任务。把 `B2L_WAKE_ENABLED` 改回 0。保留本地状态，已另行设置的 Gmail 任务也需单独停用。

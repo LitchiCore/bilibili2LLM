@@ -22,6 +22,7 @@ def data(*items, cursor=None):
 
 class TestWake(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, B2L_WAKE_HOURLY_LIMIT="12", B2L_WAKE_DAILY_LIMIT="60"))
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.send = Mock()
@@ -220,3 +221,90 @@ class TestWake(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
             send.assert_called_once()
             self.assertNotIn(b"PRIVATE", (Path(root) / "state.sqlite").read_bytes())
+
+    def test_hourly_boundary_and_pending_burst(self):
+        with patch.dict(os.environ, B2L_WAKE_HOURLY_LIMIT="2"):
+            self.read.return_value = data(msg(10), msg(9))
+            self.assertEqual(self.step(60), "signalled")
+            self.read.return_value = data(msg(11))
+            self.assertEqual(self.step(180), "signalled")
+            self.read.return_value = data(msg(12))
+            self.assertEqual(self.step(3659), "rate_limited")
+            self.assertEqual(self.db.execute("SELECT seq FROM state").fetchone()[0], "11")
+            self.read.return_value = data(msg(14, "out"), msg(13), msg(12))
+            self.assertEqual(self.step(3660), "signalled")
+            self.assertEqual(self.step(3780), "quiet")
+            self.assertEqual(self.send.call_count, 3)
+            self.assertEqual(self.db.execute("SELECT seq FROM state").fetchone()[0], "14")
+
+    def test_daily_limit_persists_across_processes(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, B2L_WAKE_DAILY_LIMIT="1"):
+            path = Path(directory, "state.sqlite")
+
+            def restart(t, number):
+                with closing(sqlite3.connect(path)) as db:
+                    return w.tick(db, (10, 22), t, Mock(return_value=data(msg(number))), self.send)
+
+            self.assertEqual(restart(100, 1), "baseline")
+            self.assertEqual(restart(200, 2), "signalled")
+            self.assertEqual(restart(250, 3), "waiting")
+            self.assertEqual(restart(4000, 2), "quiet")
+            self.assertEqual(restart(86599, 3), "rate_limited")
+            self.assertEqual(restart(86600, 4), "signalled")
+            self.assertEqual(self.send.call_count, 2)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT at FROM send_attempts").fetchall(), [(86600,)])
+
+    def test_timeout_reserves_quota_before_retry(self):
+        with patch.dict(os.environ, B2L_WAKE_HOURLY_LIMIT="1"):
+            self.read.return_value = data(msg(9))
+            self.send.side_effect = [TimeoutError(), None]
+            with self.assertRaises(TimeoutError):
+                self.step(60)
+            self.assertEqual(self.step(120), "waiting")
+            self.assertEqual(self.step(180), "rate_limited")
+            self.assertEqual(self.step(3660), "signalled")
+            self.assertEqual(self.send.call_count, 2)
+            self.assertEqual(self.send.call_args_list[0], self.send.call_args_list[1])
+
+    def test_invalid_limit_and_zero_cannot_send(self):
+        self.read.return_value = data(msg(9))
+        for key in ("B2L_WAKE_DAILY_LIMIT", "B2L_WAKE_HOURLY_LIMIT"):
+            for bad in ("-1", "1.5", "", "unlimited"):
+                with patch.dict(os.environ, {key: bad}), self.assertRaises(ValueError):
+                    self.step(60)
+            with patch.dict(os.environ, {key: "0"}):
+                self.assertEqual(self.step(60), "rate_limited")
+        self.send.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT seq FROM state").fetchone()[0], "8")
+        self.assertEqual(self.step(120), "signalled")
+
+    def test_quota_is_service_wide_and_durable_before_smtp(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "state.sqlite")
+            with closing(sqlite3.connect(path)) as db:
+                self.assertTrue(w.reserve_attempt(db, 100, 1, 2))
+                with closing(sqlite3.connect(path)) as other:
+                    self.assertFalse(w.reserve_attempt(other, 101, 1, 2))
+                    self.assertTrue(w.reserve_attempt(other, 3700, 1, 2))
+                self.assertFalse(w.reserve_attempt(db, 7400, 1, 2))
+
+    def test_163_envelope_and_protocol(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ,
+                B2L_WAKE_FROM="test@163.com", B2L_WAKE_USER="test@163.com",
+                B2L_WAKE_TO="recipient@gmail.com", B2L_WAKE_HOST="smtp.163.com",
+                CREDENTIALS_DIRECTORY=directory), patch.object(w.smtplib, "SMTP_SSL") as smtp:
+            Path(directory, "smtp_key").write_text("mock-only")
+            client = smtp.return_value.__enter__.return_value
+            client.send_message.return_value = {}
+            event = "0123456789abcdef0123456789abcdef"
+            w.signal(event)
+            self.assertEqual(smtp.call_args.args, ("smtp.163.com", 465))
+            client.login.assert_called_once_with("test@163.com", "mock-only")
+            mail = client.send_message.call_args.args[0]
+            self.assertEqual((mail["From"], mail["To"]), ("test@163.com", "recipient@gmail.com"))
+            self.assertEqual(mail["Subject"], "[Baiyu-Wakeup] dm-v1")
+            self.assertEqual(mail.get_content_type(), "text/plain")
+            self.assertEqual(mail.get_content().rstrip("\r\n"), "event=" + event)

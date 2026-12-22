@@ -62,7 +62,7 @@ pythonw login.pyw my-ssh-alias assistant
 
 该开关对本站已持有完整互动授权的 ChatGPT 连接立即生效，包含读取指定账号收发的单聊正文。不要在共享服务启用。旧只读授权、旧版笔记授权和 Gemini CLI 不能读消息。查询不调用发信或已读回执接口，服务端不缓存查询结果，模型客户端可能保留对话。系统通知只列标题和时间，关注者按最近关注排序。B 站可能调整未读标识、分页和可见范围。
 
-如需定期检测持有人发给助手的新单聊，参见[私信唤醒安装与停用](WAKEUP.md)。默认不启用定时器，SMTP 与 Gmail 触发任务独立配置。
+如需定期检测持有人发给助手的新单聊，参见[私信唤醒安装与停用](WAKEUP.md)。新安装默认不启用定时器，SMTP 与 Gmail 触发任务独立配置。限额默认每滚动小时 12 次、每滚动 24 小时 60 次，失败重试占用额度。
 
 接口参考包括社区整理的[通知查询](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/msg.md)与[私信会话和历史](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/private_msg.md)。
 

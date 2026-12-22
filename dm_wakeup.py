@@ -111,14 +111,44 @@ def signal(event):
             raise RuntimeError("recipient refused")
 
 
-def tick(db, pair, now, read=page, send=signal):
+def limits():
+    def value(name, default):
+        raw = os.environ.get(name, str(default))
+        if not re.fullmatch(r"[0-9]{1,6}", raw):
+            raise ValueError("invalid mail limit")
+        return int(raw)
+    return value("B2L_WAKE_HOURLY_LIMIT", 12), value("B2L_WAKE_DAILY_LIMIT", 60)
+
+
+def reserve_attempt(db, now, hourly, daily):
+    """Count SMTP attempts across the service, including retries with uncertain delivery."""
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS send_attempts (at INTEGER NOT NULL)")
+        # The first write serializes the rolling-window check and reservation.
+        db.execute("DELETE FROM send_attempts WHERE at<=?", (now - 86400,))
+        hour, day = db.execute("SELECT count(CASE WHEN at>? THEN 1 END), count(*) "
+                               "FROM send_attempts", (now - 3600,)).fetchone()
+        if hour >= hourly or day >= daily:
+            return False
+        # Commit before handing anything to SMTP. A crash cannot free this slot.
+        db.execute("INSERT INTO send_attempts(at) VALUES(?)", (now,))
+    return True
+
+
+def tick(db, pair, now=None, read=page, send=signal):
     # Serialize across invocations using the process lock in main(). State contains no DM text.
     db.execute("CREATE TABLE IF NOT EXISTS state (pair TEXT PRIMARY KEY, seq TEXT, "
                "sent INTEGER, failures INTEGER, retry INTEGER)")
     key = "%s/%s" % pair
     row = db.execute("SELECT seq,sent,failures,retry FROM state WHERE pair=?", (key,)).fetchone()
     seq, sent, failures, retry = row or (None, 0, 0, 0)
-    if now < retry or (sent and now < sent + 120):
+    hourly, daily = limits()
+
+    def clock():
+        return int(time.time()) if now is None else now
+
+    started = clock()
+    if started < retry or (sent and started < sent + 120):
         return "waiting"
 
     def save(value, timestamp, errors, due):
@@ -128,14 +158,17 @@ def tick(db, pair, now, read=page, send=signal):
     try:
         high, incoming = scan(pair[1], int(seq) if seq is not None else None, read)
         if incoming:
+            if not reserve_attempt(db, clock(), hourly, daily):
+                # Keep the previous cursor. Re-scan and coalesce once capacity returns.
+                return "rate_limited"
             # A newer outbound reply must not change the retry identifier.
             event = hashlib.sha256(f"dm-v1/{key}/{incoming}".encode()).hexdigest()[:32]
             send(event)
     except Exception:
         errors = min(6, failures + 1)
-        save(seq, sent, errors, now + min(3600, 60 * 2**errors))
+        save(seq, sent, errors, clock() + min(3600, 60 * 2**errors))
         raise
-    save(high, now if incoming else sent, 0, 0)
+    save(high, clock() if incoming else sent, 0, 0)
     return "baseline" if seq is None else ("signalled" if incoming else "quiet")
 
 
@@ -152,6 +185,7 @@ def main():
     os.umask(0o077)
     pair = identity()
     if args.check:
+        limits()
         scan(pair[1], None, page)
         print("assistant thread OK")
         return
@@ -163,7 +197,7 @@ def main():
                 if identity() != pair:
                     raise ValueError("binding changed during scan")
                 signal(event)
-            print(tick(db, pair, int(time.time()), send=send))
+            print(tick(db, pair, send=send))
 
 
 if __name__ == "__main__":
