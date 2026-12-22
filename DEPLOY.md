@@ -56,6 +56,12 @@ pythonw login.pyw my-ssh-alias assistant
 
 单账号安装默认 owner。双账号可在 `/etc/vision/features.env` 中设置 `B2L_DEFAULT_ACCOUNT=assistant`，重启 bilibili2LLM-api 后刷新客户端工具。相关工具可用 account 显式选定账号。两套登录、推荐、缓存、观察库和续看位置分别保存。同一 OAuth 用户可以选择两者，请勿授权给其他人。
 
+### 助手表情图鉴
+
+中文拼图标签优先使用 Ubuntu 的 `fonts-noto-cjk`。助手扫码后首次调用 `bilibili_emotes` 初始化资料库。媒体进程每 12 小时检查目录变化，按包版本和权限更新。空闲时每 120 秒补充至多 48 个未索引包的文字和图片地址，失败后等 30 分钟。不会预下载全库图片。使用的是 B 站评论表情接口，字段可能随平台变化，可参考[社区接口说明](https://lxb007981.github.io/bilibili-API-collect/emoji/list.html)。
+
+目录和本地常用列表随助手 UID 隔离，保存在 `/var/lib/vision-media/emotes-assistant-<UID>.sqlite3`，备份时一并保护。预览图按需缓存在 `/var/cache/vision-media/emotes/`，上限 64 MiB，保留 30 天。使用 `sudo .venv/bin/python check.py --public --emotes` 验收搜索、图鉴、评论与楼中楼，测试不改助手偏好。
+
 ### 消息和关注动态
 
 `bilibili_feed` 通过现有个人列表权限读取关注动态。`bilibili_inbox` 默认关闭，在 `/etc/vision/features.env` 增加 `B2L_INBOX_ACCOUNTS=assistant,owner` 开放两个账号，或只填其中一个。重启 API 服务并在客户端刷新工具。删除该配置并重启即可关闭。两个新工具都默认 assistant，主账号显式传 owner。未登录不会切换到另一账号。

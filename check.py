@@ -56,6 +56,49 @@ print(rpc("initialize",protocolVersion="2025-11-25",capabilities={},clientInfo=d
 print([t["name"] for t in rpc("tools/list")["tools"]])
 def call(name,**kw):return rpc("tools/call",name=name,arguments=kw)["content"]
 import json,time
+if "--emotes" in sys.argv:
+    catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
+    assert "bilibili_emotes" in catalog
+    for name in ("analyze_bilibili","comment_replies"):
+        assert "comment_emotes" in catalog[name]["inputSchema"]["properties"]
+    def emote_test(name,expect_image=True,**kw):
+        result=rpc("tools/call",name=name,arguments=kw)
+        assert not result.get("isError"),name
+        blocks=result["content"]
+        data=json.loads(blocks[0]["text"])
+        assert "emote_sheet" not in data and '"_emotes"' not in blocks[0]["text"]
+        images=[x for x in blocks if x["type"]=="image"]
+        assert len(images)==int(expect_image),(name,len(images))
+        for img in images:
+            with Image.open(io.BytesIO(base64.b64decode(img["data"]))) as sheet:
+                assert sheet.format=="JPEG" and sheet.width>=214
+                sheet.verify()
+        return data
+    q="[妙啊][给心心][拥抱]"
+    for i in range(2):
+        data=emote_test("bilibili_emotes",keyword=q)
+        assert data["account"]=="assistant" and {x["name"] for x in data["items"]}==set(re.findall(r"\[[^]]+\]",q))
+        assert all(x["access"]=="free" and not x.get("image_failed") for x in data["items"])
+        print("emotes",data["catalog"],data["stats"],flush=True)
+    assert "emote_images" in data["stats"]["cache_hits"]
+    packs=emote_test("bilibili_emotes",False,action="packs",keyword="小黄脸")
+    pid=next(x["pack_id"] for x in packs["items"] if x["name"]=="小黄脸")
+    pack=emote_test("bilibili_emotes",pack_id=pid,limit=4)
+    more=emote_test("bilibili_emotes",False,pack_id=pid,offset=pack["next_offset"],limit=4,images=False)
+    assert not {x["id"] for x in more["items"]}.intersection(x["id"] for x in pack["items"])
+    args=dict(video="BV17x411w7KC",account="assistant",mode="audience",community="comments",comment_limit=20)
+    plain=emote_test("analyze_bilibili",False,**args)["comments"]
+    assert "emotes" not in plain
+    top=emote_test("analyze_bilibili",comment_emotes=True,**args)["comments"]
+    root=next(x["root"] for x in top["sample"] if x.get("replies",0)>15)
+    nested=emote_test("comment_replies",account="assistant",video=args["video"],root=root,comment_emotes=True)["replies"]
+    for section,ref in ((top,"number"),(nested,"id")):
+        items=section["emotes"]["items"]
+        assert items and len({x["id"] for x in items})==len(items)
+        assert all(not x.get("image_failed") and set(x["refs"])<={r[ref] for r in section["sample"]} for x in items)
+        print("emote references",ref,len(items),sum(len(x["refs"]) for x in items))
+    print("emotes PASS",len(catalog),"tools",flush=True)
+    if set(sys.argv[1:])<={"--public","--emotes"}:sys.exit(0)
 if "--experience" in sys.argv:
     def inspect_tool(name,**args):
         res=rpc("tools/call",name=name,arguments=args)

@@ -163,6 +163,28 @@ class MediaTest(unittest.TestCase):
             job=worker.return_value.__aenter__.return_value.post.call_args.kwargs["json"]
             self.assertEqual((job["account"],job["kind"]),("assistant","execute"))
 
+    def test_emote_permissions(self):
+        import httpx
+        a,c=self.auth,self.client
+        a.put("access","emote-read",300,**a.CLAIMS)
+        a.put("access","emote-write",300,**a.FULL)
+        def call(access,**args):
+            headers={"Authorization":"Bearer "+access,"Accept":"application/json, text/event-stream"}
+            return c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method="tools/call",
+                params=dict(name="bilibili_emotes",arguments=args))).json()["result"]
+        with patch.object(self.server.httpx,"AsyncClient") as worker:
+            post=worker.return_value.__aenter__.return_value.post
+            post.return_value=httpx.Response(200,json=dict(items=[]))
+            self.assertTrue(call("emote-read",action="add",ids=[12])["isError"])
+            self.assertTrue(call("emote-write",account="owner",action="remove",ids=[12])["isError"])
+            self.assertTrue(call("emote-write",action="sync")["isError"])
+            self.assertTrue(call("emote-write",action="add",ids=[12]*17)["isError"])
+            post.assert_not_called()
+            self.assertFalse(call("emote-read",keyword="妙啊").get("isError"))
+            self.assertEqual(post.call_args.kwargs["json"]["account"],"assistant")
+            self.assertFalse(call("emote-write",action="add",ids=[12]).get("isError"))
+            self.assertEqual(post.call_args.kwargs["json"]["action"],"add")
+
     def test_disconnect_before_delivery(self):
         import asyncio,history_sync
         a=self.auth

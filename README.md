@@ -56,7 +56,9 @@ sudo bash install.sh
 2. 在支持自定义 MCP 的 ChatGPT 客户端添加 `https://你的域名/mcp` 并完成 OAuth 授权。
 3. 需要双账号时用 [扫码登录和互动权限](DEPLOY.md#accounts) 配置助手。未配置时沿用原账号。
 
-默认列出 32 个工具。消息中心需要单独开启。启用 Gemini 云端分析后共 33 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
+助手可用 `bilibili_emotes` 查表情图鉴和使用权限、保存本地常用。评论和楼中楼可传 `comment_emotes=true` 查看去重拼图。
+
+默认列出 33 个工具。消息中心需要单独开启。启用 Gemini 云端分析后共 34 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
 
 ## 数据与权限
 

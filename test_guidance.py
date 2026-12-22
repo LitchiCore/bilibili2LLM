@@ -11,6 +11,9 @@ class GuideTest(unittest.TestCase):
         self.assertIn("504",guide("performance"))
         self.assertIn("focus_time",guide("sampling"))
         self.assertIn("什么梗",guide())
+        self.assertIn("bilibili_emotes",guide())
+        self.assertIn("comment_emotes=true",guide("community"))
+        self.assertIn("memory:write",guide("emotes"))
         for term in ("danmaku=True","danmaku_offset","density","可见池","打字有延迟"):
             self.assertIn(term,guide("danmaku"))
         for topic in CHAPTERS:

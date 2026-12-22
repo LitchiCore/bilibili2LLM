@@ -575,6 +575,16 @@ def my_bilibili_feed(job,folder,hits):
             raise Problem("login_required","当前账号登录已失效，请重新扫码。")
         if profiles.active.get()=="assistant" and profiles.credentials().get("mid")!=mid:
             raise Problem("account_mismatch","助手账号不匹配，已停止读取。")
+        if job["mode"]=="my_bili" and kind=="emotes":
+            if profiles.active.get()!="assistant":
+                raise Problem("permission_denied","表情图鉴仅使用助手账号。")
+            import emotes
+            def emote_data(url):
+                result=get_json(url)
+                upstream(result.get("code"))
+                return result.get("data") or {}
+            try:return emotes.run(job,mid,emote_data,folder,fetch,hits)
+            except emotes.InvalidQuery as exc:raise Problem("invalid_query",str(exc)) from None
         if job["mode"]=="my_bili" and kind=="sync_progress":
             if profiles.active.get()!="assistant":raise Problem("permission_denied","主账号禁止同步。")
             import history_sync

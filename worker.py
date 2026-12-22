@@ -71,7 +71,7 @@ async def run_job(body,job):
     result=json.loads(out)
     result["stats"]["seconds"]=round(time.monotonic()-started,3)
     out=json.dumps(result,ensure_ascii=False).encode()
-    if result.get("audio_error") or job.get("mode") in ("search","interaction","dynamic","prefetch"):
+    if result.get("audio_error") or job.get("comment_emotes") or job.get("mode") in ("search","interaction","dynamic","prefetch"):
         return Response(out,media_type="application/json")
     if job.get("mode")!="my_bili" and not (job.get("gemini") and not result.get("gemini")) and not result.get("error") and not result.get("cover_error") and not result.get("covers_failed") and not result.get("ocr_error") and not result.get("whisper_error") and result.get("subtitle_source")!="failed" and not result.get("comments",{}).get("images_failed") and not any("error" in result.get(k,{}) for k in ("comments","danmaku")):
         tmp=path.with_suffix(".tmp")
@@ -138,10 +138,26 @@ async def call(r):
         return JSONResponse(data)
     return response
 
+async def refresh_emotes():
+    import emotes
+    if active_jobs or interactive_waiters or not await asyncio.to_thread(emotes.due):
+        return True
+    job=dict(mode="my_bili",kind="emotes",action="sync",account="assistant")
+    response=await execute(json.dumps(job).encode(),job,True,True)
+    return response.status_code==200
+
 async def clean():
+    retry_at=0
     while True:
         if not active_jobs:prune()
         await asyncio.sleep(120)
+        if time.monotonic()>=retry_at:
+            try:
+                if await refresh_emotes():continue
+            except Exception:
+                pass
+            print("Emote index deferred for 30 minutes",file=sys.stderr,flush=True)
+            retry_at=time.monotonic()+1800
 from contextlib import asynccontextmanager
 @asynccontextmanager
 async def lifespan(app):

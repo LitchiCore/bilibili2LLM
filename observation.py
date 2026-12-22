@@ -4,6 +4,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from PIL import Image, ImageChops, ImageStat, ImageOps, ImageDraw, ImageFont
 import base64
+import emote_sheet
 from io import BytesIO
 from urllib.parse import urlsplit
 
@@ -67,14 +68,14 @@ def comment_page(aid,sort,page,folder,fetch,hits):
             for r in data.get("replies") or []:
                 row=dict(author=((r.get("member") or {}).get("uname") or "").strip()[:60],
                          text=r["content"]["message"][:500],likes=r["like"],time_unix=r.get("ctime"),
-                         root=str(r["rpid"]),replies=r.get("rcount",0),
+                         root=str(r["rpid"]),replies=r.get("rcount",0),_emotes=emote_sheet.comment_tokens(r["content"]),
                          pictures=[p.get("img_src","") for p in (r["content"].get("pictures") or [])[:20]])
                 if upper_mid and r.get("mid")==upper_mid: row["is_up"]=True
                 rows.append(row)
             return dict(rows=rows,total=int(data["page"]["count"]))
         finally:
             tmp.unlink(missing_ok=True)
-    path=folder/f"reply-thread-v2-{sort}-{page}.json"
+    path=folder/f"reply-thread-v3-{sort}-{page}.json"
     if path.exists() and time.time()-path.stat().st_mtime>300: path.unlink()
     return cached_json(path,load,hits,"comments")
 
@@ -191,6 +192,7 @@ def attach_pictures(job,out,folder,fetch,hits):
         if offsets: row["gif_image_offsets"]=offsets
         entries.extend((i,j,src) for j,src in enumerate(pics,1))
     data["images_in_batch"]=len(entries)
+    emote_sheet.attach(job,out,"comments",folder,fetch,hits)
     limit=job.get("comment_images",0)
     if not limit: return
     offset=job.get("image_offset",0)

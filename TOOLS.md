@@ -8,13 +8,14 @@
 
 | 工具 | 用法和边界 |
 |---|---|
-| vision_help | 默认 overview 为问题速查表，另有十五个专题。只读、无媒体请求，内容来自 vision_help.py。 |
+| vision_help | 默认 overview 为问题速查表，另有十六个专题。只读、无媒体请求，内容来自 vision_help.py。 |
 | read_bilibili_media | 同期 WAV 与 JPEG、单独音轨、连续画面、元数据或 MP4。sampling=adaptive 时每页原声最长 30 秒，最多 16 帧。 |
 | vision_check / verify_vision | 获取随机数字图片并校验模型读到的数字。 |
 | gemini_bilibili | 可选云端分析，需单独启用并配置额度。 |
 | search_bilibili | 按关键词、排序（综合/播放/最新/弹幕/收藏）与时长筛选搜索 B 站视频，返回 BV、标题、UP 主、时长、简介与 cover_url（传 covers=1–6 与 cover_offset 可附带封面 JPEG），可直接转交给 analyze_bilibili。 |
 | bilibili_feed | 读取关注动态，all 或 video。返回 post、作者、时间、摘要、图片数和可用的 BV 号。继续用 read_dynamic 看图。 |
 | bilibili_inbox | summary 只返回未读数。replies、mentions、likes、followers、community 分别查询回复、@、赞、近期粉丝和社区中心标题。sessions、unfollowed、strangers、filtered 查看单聊列表，thread 加 peer_uid 读取指定会话。需在服务端显式开启。 |
+| bilibili_emotes | 助手专用。按包名列目录、按 pack_id 看拼图、关键词查表情。access 可筛选权限。favorites 读取本地常用，add/remove 按表情 IDs 管理偏好与语境备注，需要 memory:write。 |
 | my_bilibili | 只读查询当前账号个人资料（profile，含昵称、UID、简介 bio、头像与主页链接、等级和公开统计）、推荐（home）、历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
 | music_features | 0.5 至 30 秒，按 next_start 续读。HTDemucs 分离人声与鼓，RMVPE 估计人声音高，结合频谱变化和自相关估计拍点及 BPM。原始音轨不回传。 |
 | bilibili_home | 返回所选账号的精简推荐（1–20 条）与带编号、标题、UP 主、时长的缩略图拼图，附 `SAVED`/`SKIP`/`DONE`/`SEEN`/`PREV` 角标。支持 `refresh`/`next`/`prev`/`current` 快照翻页，可用 `video="#N"` 直接点开。 |
@@ -32,7 +33,7 @@
 | scan_text | 本地 RapidOCR PP-OCRv6，按 step 秒采样，可指定区域和关键词。单次至多 48 帧，返回至多 60 条，完整结果入库。t 与 last_seen 是首末采样点，box 为原画位置。相同位置的连续近似框按相同文本合并，短暂文字可能漏采。 |
 | scene_changes | 每批 120 秒，1/2/4 Hz。返回最强 40 处变化，存储全部差分和切镜候选。光照和相机运动可能导致误报。 |
 | audio_features | 每批至多 120 秒，0.5 秒一组基频和 dBFS，低能量区间、字幕间隙与字幕单位/分钟。events 控制 YAMNet 英文事件标签，speakers 启用说话人分段，chart 返回时间对齐频谱、基频和音量图。分段编号只在同一批有效，不输出人声分轨。混音基频不等于某个人的音高，低能量不等于停顿。事件、音高、语速和说话人均不能证明身份或情绪。 |
-| comment_replies | 对 comments.sample 中的 root 字符串按页读楼中楼，每页最多 20 条。读取后可搜索。 |
+| comment_replies | 对 comments.sample 中的 root 字符串按页读楼中楼，每页最多 20 条。读取后可搜索。与 analyze_bilibili 的一级评论均可传 comment_emotes=true 按需看表情拼图。 |
 | search_video | kind 可选 pitch_note、beat、tempo、subtitle、ocr、motion、cut、event、speaker、sound、quiet、rate、danmaku、density、comments、replies、interval、frame、note 或 all。支持大小写折叠的子串搜索、区间、偏移和数量，minimum 筛选运动、事件或 OCR 分值。density 按每 10 秒可见弹幕数量降序。评论无片内时间，搜索评论时不设时间过滤。 |
 | video_memory | 无 BV 列最近 25 个视频，带 BV 查元数据与条目计数。按 frame_id 取保留的画面，每个分 P 最多保留 24 张，旧画面可按时间重新提取。 |
 | edit_memory | add、update、delete 管理带时间的主观笔记。forget 删除指定 BV 分 P 的观察记录、笔记及索引，须先取消正在运行的索引任务，不清理独立的短期媒体缓存或聊天。 |

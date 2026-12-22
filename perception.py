@@ -80,6 +80,7 @@ def metadata(job,out,folder,fetch,hits,info):
         except Exception:out["cover_error"]="封面不可用"
 
 def replies(job,out,folder,fetch,hits,aid):
+    import emote_sheet
     root=str(job["root"])
     if not re.fullmatch(r"\d{1,23}",root):raise ValueError()
     page=int(job["reply_page"])
@@ -96,12 +97,13 @@ def replies(job,out,folder,fetch,hits,aid):
             for r in d.get("replies") or []:
                 item=dict(id=str(r["rpid"]),parent=str(r["parent"]),
                           author=((r.get("member") or {}).get("uname") or "").strip()[:60],
-                          likes=r["like"],text=r["content"]["message"][:500])
+                          likes=r["like"],text=r["content"]["message"][:500],_emotes=emote_sheet.comment_tokens(r["content"]))
                 if upper_mid and r.get("mid")==upper_mid: item["is_up"]=True
                 rows.append(item)
             return dict(root=root,page=page,total=d["page"]["count"],source="B站楼中楼，非对白",sample=rows)
         finally:path.unlink(missing_ok=True)
-    out["replies"]=cached_json(folder/f"nested-v2-{root}-{page}.json",read,hits,"replies")
+    out["replies"]=cached_json(folder/f"nested-v3-{root}-{page}.json",read,hits,"replies")
+    emote_sheet.attach(job,out,"replies",folder,fetch,hits)
 
 def ocr(job,out,video,ff,folder,hits):
     x,y,r,b=region_box(job.get("region"))

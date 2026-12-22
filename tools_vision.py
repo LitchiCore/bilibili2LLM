@@ -168,6 +168,32 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         if error:=worker_error(r):return error
         return lib.dump(r.json())
 
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=True),
+              meta=security,structured_output=False)
+    async def bilibili_emotes(action:Literal["browse","packs","search","favorites","add","remove"]="browse",
+            pack_id:Annotated[int,Field(ge=0,le=2147483647)]=0,
+            keyword:Annotated[str,Field(max_length=100)]="",
+            ids:Annotated[list[Annotated[int,Field(gt=0,le=2147483647)]],Field(max_length=16)]|None=None,
+            access:Literal["all","usable","free","owned","locked","unknown"]="all",
+            images:bool=True,limit:Annotated[int,Field(ge=1,le=16)]=12,
+            offset:Annotated[int,Field(ge=0,le=1000000)]=0,
+            note:Annotated[str,Field(max_length=100)]|None=None):
+        """Assistant reply emotes. packs searches pack names; browse by pack_id, keyword, '[妙啊][拥抱]' or ids for a numbered sheet. favorites lists local picks. Only add/remove writes local preferences by ids (memory:write). No Bilibili changes."""
+        if action in ("add","remove"):
+            if err:=denied():return err
+            if not ids:raise ValueError("请用 ids 指定表情 ID。")
+        if action=="packs" and ids:raise ValueError("查表情 ID 请用 browse。")
+        if action=="search" and not keyword.strip() and not ids:raise ValueError("请提供关键词或表情 ID。")
+        if note is not None and action!="add":raise ValueError("仅 add 可以写入本地备注。")
+        r=await fetch_worker(dict(mode="my_bili",kind="emotes",action=action,pack_id=pack_id,
+            keyword=keyword.strip(),ids=ids,access=access,images=images,limit=limit,offset=offset,note=note))
+        if error:=worker_error(r):return error
+        data=r.json()
+        sheet=data.pop("emote_sheet",None)
+        result=[lib.dump(data)]
+        if sheet:result.append(Image(data=base64.b64decode(sheet),format="jpeg"))
+        return result
+
     @mcp.tool(**readonly)
     async def my_bilibili(kind:Literal["profile","home","history","watchlater","likes","coins","favorites"]="history",
                           folder_id:Annotated[str,Field(pattern=r"^(?:[0-9]{1,20})?$")]="",
@@ -435,9 +461,11 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         return await analyze(dict(video=video,mode="visual",start=start,end=end,hz=hz,width=720))
 
     @mcp.tool(**readonly)
-    async def comment_replies(video:Video,root:Annotated[str,Field(pattern=r"^[0-9]{1,23}$")],reply_page:Annotated[int,Field(ge=1,le=10000)]=1):
-        """Read nested replies by root ID (20/page)."""
-        return await analyze(dict(video=video,mode="replies",root=root,reply_page=reply_page,start=0,end=0))
+    async def comment_replies(video:Video,root:Annotated[str,Field(pattern=r"^[0-9]{1,23}$")],reply_page:Annotated[int,Field(ge=1,le=10000)]=1,
+                              comment_emotes:bool=False,emote_offset:Annotated[int,Field(ge=0,le=1280)]=0):
+        """Read nested replies (20/page). comment_emotes=true for a numbered sheet of distinct emotes."""
+        return await analyze(dict(video=video,mode="replies",root=root,reply_page=reply_page,start=0,end=0,
+                                  comment_emotes=comment_emotes,emote_offset=emote_offset))
 
     @mcp.tool(**readonly)
     async def search_video(bv:BV,page:Part=1,kind:Kind="all",keyword:Annotated[str,Field(max_length=200)]="",start:Time=0,end:Time=0,

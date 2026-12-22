@@ -40,6 +40,17 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             mock.assert_awaited_once()
             self.assertFalse(w.inflight)
 
+    async def test_emotes_idle_only(self):
+        w=self.w
+        with patch("emotes.due",return_value=True) as due,patch.object(w,"execute") as run:
+            with patch.object(w,"active_jobs",1):
+                await w.refresh_emotes()
+                due.assert_not_called()
+            run.return_value=w.Response(status_code=200)
+            self.assertTrue(await w.refresh_emotes())
+            self.assertEqual(run.await_args.args[1],dict(mode="my_bili",kind="emotes",action="sync",account="assistant"))
+            self.assertEqual(run.await_args.args[2:],(True,True))
+
     async def test_prewarm_yields_to_foreground(self):
         w=self.w
         req=Request(mode="media",media="av",cache_only=True)
