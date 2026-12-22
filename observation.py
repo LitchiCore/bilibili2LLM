@@ -210,12 +210,31 @@ def attach_pictures(job,out,folder,fetch,hits):
                 next_image_offset=pos if pos<len(entries) else None)
     out["comment_pictures"]=images
 
+def danmaku_hotspots(items,duration,limit=5):
+    """Find top visible-danmaku density peaks for long videos (>= 180s)."""
+    if not items or not duration or duration<180: return []
+    bin_size=30 if duration>=1800 else 15
+    bins={}
+    for row in items:
+        t,text=row[0],(row[1] or "").strip()
+        if t<0 or t>=duration: continue
+        b=int(t//bin_size)*bin_size
+        entry=bins.setdefault(b,[0,[]])
+        entry[0]+=1
+        if text and len(text)<=40 and text not in entry[1] and len(entry[1])<2:
+            entry[1].append(text)
+    ranked=sorted(((cnt,b,texts) for b,(cnt,texts) in bins.items() if cnt>=3),
+                  key=lambda x:(-x[0],x[1]))[:limit]
+    return [dict(t=b,end=min(round(float(duration),1),b+bin_size),count=cnt,sample=texts)
+            for cnt,b,texts in ranked]
+
 def audience(job,out,folder,fetch,hits,cid):
     """Return viewer content without account details or authentication metadata."""
     want=job.get("community","none")
     if want=="none": return
     if want=="auto":
-        if job.get("mode") not in ("adaptive","sample","keyframes"): return
+        is_immersive_media=job.get("mode")=="media" and job.get("preset")=="immersive"
+        if job.get("mode") not in ("adaptive","sample","keyframes") and not is_immersive_media: return
         start,stop=out["range"]
         def read_auto(url,name):
             path=folder/name
@@ -229,19 +248,23 @@ def audience(job,out,folder,fetch,hits,cid):
             if not str(cid).isdigit(): raise ValueError()
             raw=read_auto(f"https://comment.bilibili.com/{cid}.xml","danmaku")
             if b"<!DOCTYPE" in raw.upper(): raise ValueError()
-            items=sorted((round(float(d.attrib["p"].split(",")[0]),3),(d.text or "")[:120],
+            all_items=sorted((round(float(d.attrib["p"].split(",")[0]),3),(d.text or "")[:120],
                           "dm:"+d.attrib["p"].split(",")[7] if len(d.attrib["p"].split(","))>7 and d.attrib["p"].split(",")[7] not in ("","0") else str(i))
                          for i,d in enumerate(ElementTree.fromstring(raw).findall("d")))
-            items=[i for i in items if start<=i[0]<stop]
-            if items:
+            if out.get("duration",0)>=180 and (job.get("start",0)==0 or job.get("include_hotspots")):
+                spots=danmaku_hotspots(all_items,out["duration"])
+                if spots: out["danmaku_hotspots"]=spots
+            items=[i for i in all_items if start<=i[0]<stop]
+            dm_limit=int(job.get("auto_danmaku_limit",15))
+            if items and dm_limit>0:
                 ordered=spread_order(items)
-                batch=sorted(ordered[:15])
+                batch=sorted(ordered[:dm_limit])
                 out["danmaku"]=dict(source="B站可见弹幕池，非历史全集，非对白",available_in_range=len(items),
-                    requested=15,returned=len(batch),offset=0,order="spread",
+                    requested=dm_limit,returned=len(batch),offset=0,order="spread",
                     next_offset=len(batch) if len(batch)<len(items) else None,
                     sample=[x[:2] for x in batch],ids=[x[2] for x in batch])
         except Exception: pass
-        if job.get("start",0)==0 and job.get("end",0)==0 and not out.get("auto_focused_from_url_timestamp"):
+        if not is_immersive_media and job.get("start",0)==0 and job.get("end",0)==0 and not out.get("auto_focused_from_url_timestamp"):
             try:
                 view=json.loads(read_auto("https://api.bilibili.com/x/web-interface/view?bvid="+out["bvid"],"view"))
                 aid=int(view["data"]["aid"])
@@ -266,12 +289,15 @@ def audience(job,out,folder,fetch,hits,cid):
             if not str(cid).isdigit(): raise ValueError()
             raw=read(f"https://comment.bilibili.com/{cid}.xml","danmaku")
             if b"<!DOCTYPE" in raw.upper(): raise ValueError()
-            items=sorted((round(float(d.attrib["p"].split(",")[0]),3),(d.text or "")[:120],
+            all_items=sorted((round(float(d.attrib["p"].split(",")[0]),3),(d.text or "")[:120],
                           "dm:"+d.attrib["p"].split(",")[7] if len(d.attrib["p"].split(","))>7 and d.attrib["p"].split(",")[7] not in ("","0") else str(i))
                          for i,d in enumerate(ElementTree.fromstring(raw).findall("d")))
-            items=[i for i in items if start<=i[0]<stop]
+            if out.get("duration",0)>=180 and (job.get("start",0)==0 or job.get("include_hotspots")):
+                spots=danmaku_hotspots(all_items,out["duration"])
+                if spots: out["danmaku_hotspots"]=spots
+            items=[i for i in all_items if start<=i[0]<stop]
             limit,offset=job.get("danmaku_limit",50),job.get("danmaku_offset",0)
-            order=job.get("danmaku_order","time")
+            order=job.get("danmaku_order","spread")
             if order=="spread":
                 # Fixed ordering makes pagination independent of the requested batch size.
                 items=spread_order(items)
@@ -341,7 +367,8 @@ def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None):
             diff=ImageChops.difference(im,prev)
             motion=ImageStat.Stat(diff).mean[0]/255
             delta=min(abs(db-level)/20,1)
-            score=.4*scene+.4*motion+.2*delta
+            onset=0.15 if pcm and level<-38 and db>=-32 else 0.0
+            score=.4*scene+.4*motion+.2*delta+onset
             if subtitle_times is not None:
                 # Lower-band change is only a visual proxy for burned-in captions.
                 band=ImageStat.Stat(diff.crop((0,24,64,36))).mean[0]/255
@@ -354,7 +381,7 @@ def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None):
         hi=start+(i+1)*span/n
         candidates=[(s,t) for s,t in scores if lo<=t<hi and (not chosen or t-chosen[-1]>=span/(n*4))]
         chosen.append(max(candidates,default=(0,(lo+hi)/2))[1])
-    signals=dict(previews=len(previews),scene=True,motion=True,audio_change=bool(pcm))
+    signals=dict(previews=len(previews),scene=True,motion=True,audio_change=bool(pcm),speech_onset=bool(pcm))
     if subtitle_times is not None:
         signals.update(caption_boundaries=len(transitions),lower_band_change=True)
     return chosen,signals

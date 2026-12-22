@@ -18,16 +18,28 @@ interactive_waiters=0
 def prune():
     prune_media(cache)
 
+def cache_bytes():
+    total=0
+    try:
+        for d in cache.iterdir():
+            if d.is_symlink():continue
+            if d.is_file():total+=d.stat().st_size
+            elif d.is_dir():total+=sum(p.stat().st_size for p in d.iterdir() if p.is_file())
+    except OSError:
+        return 0
+    return total
+
 async def run_job(body,job):
     started=time.monotonic()
+    is_prefetch=job.get("mode")=="prefetch"
     sess=profiles.path(job.get("account","owner"))
-    salt="v17:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
+    salt="v18:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
     if job.get("gemini"):
         import gemini
         if not gemini.enabled(): return Response(status_code=403)
     path=cache/(hashlib.sha256(body+salt.encode()).hexdigest()+".json")
     result=None
-    if job.get("mode") not in ("my_bili","search","interaction","dynamic") and path.exists() and not job.get("refresh") and ((job.get("community","none")=="none" and job.get("mode") not in ("metadata","search")) or time.time()-path.stat().st_mtime<=300):
+    if job.get("mode") not in ("my_bili","search","interaction","dynamic","prefetch") and path.exists() and not job.get("refresh") and ((job.get("community","none")=="none" and job.get("mode") not in ("metadata","search")) or time.time()-path.stat().st_mtime<=300):
         try: result=json.loads(path.read_bytes())
         except (ValueError,OSError): path.unlink(missing_ok=True)
     if result is not None:
@@ -37,7 +49,7 @@ async def run_job(body,job):
         return JSONResponse(result)
     p=await asyncio.create_subprocess_exec(sys.executable,"media.py",stdin=-1,stdout=-1,stderr=-3,start_new_session=True)
     try:
-        out,_=await asyncio.wait_for(p.communicate(body),75)
+        out,_=await asyncio.wait_for(p.communicate(body),20 if is_prefetch else 75)
     except asyncio.TimeoutError:
         return Response(status_code=504)
     finally:
@@ -53,7 +65,7 @@ async def run_job(body,job):
     result=json.loads(out)
     result["stats"]["seconds"]=round(time.monotonic()-started,3)
     out=json.dumps(result,ensure_ascii=False).encode()
-    if result.get("audio_error") or job.get("mode") in ("search","interaction","dynamic"):
+    if result.get("audio_error") or job.get("mode") in ("search","interaction","dynamic","prefetch"):
         return Response(out,media_type="application/json")
     if job.get("mode")!="my_bili" and not (job.get("gemini") and not result.get("gemini")) and not result.get("error") and not result.get("cover_error") and not result.get("covers_failed") and not result.get("ocr_error") and not result.get("whisper_error") and result.get("subtitle_source")!="failed" and not result.get("comments",{}).get("images_failed") and not any("error" in result.get(k,{}) for k in ("comments","danmaku")):
         tmp=path.with_suffix(".tmp")
@@ -67,6 +79,9 @@ def overloaded():
 
 async def execute(body,job,light,background):
     global interactive_waiters,active_jobs
+    is_prefetch=job.get("mode")=="prefetch"
+    if is_prefetch and (active_jobs>0 or busy.locked() or interactive_waiters or cache_bytes()>1_500_000_000):
+        return JSONResponse({"skipped":"budget","stats":{}})
     gate=light_sem if light else busy
     if not light:
         if background and (busy.locked() or interactive_waiters):

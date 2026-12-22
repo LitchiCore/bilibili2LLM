@@ -6,7 +6,7 @@ from urllib.parse import urlsplit,parse_qs,urlencode,quote
 import httpx, imageio_ffmpeg, yt_dlp
 import time
 import perception as px
-import captions, profiles, dash
+import captions, profiles, dash, presets
 import sheets
 import wave
 from observation import adaptive, audience, cache_dir, cached_json, picture_jpeg, picture_url, save
@@ -172,7 +172,7 @@ def gpu_subtitles(audio_path,start,stop,folder,hits,stats):
 
 class Problem(ValueError):
     def __init__(self,code,message,**extra):
-        self.data=dict(error=code,message=message,**extra)
+        self.data=presets.enrich_error(dict(error=code,message=message,**extra))
         super().__init__(code)
 
 def upstream(code):
@@ -186,29 +186,29 @@ def upstream(code):
 def failure(exc):
     if isinstance(exc,Problem):return exc.data
     if isinstance(exc,dash.BudgetExceeded) or str(exc)=="size limit":
-        return dict(error="size_limit",message="超出单次下载预算，请缩短时间范围或减少采样。")
+        return presets.enrich_error(dict(error="size_limit",message="超出单次下载预算，请缩短时间范围或减少采样。"))
     if isinstance(exc,dash.RangeError):
-        return dict(error="range_unavailable",message="上游未提供可读取的 DASH 分段，请稍后重试或仅读取字幕。")
+        return presets.enrich_error(dict(error="range_unavailable",message="上游未提供可读取的 DASH 分段，请稍后重试或仅读取字幕。"))
     if isinstance(exc,MediaUnavailable):
         stream=str(exc)
-        return dict(error=stream+"_stream",message="媒体流不可用，请稍后重试或仅读取字幕。",stream=stream)
+        return presets.enrich_error(dict(error=stream+"_stream",message="媒体流不可用，请稍后重试或仅读取字幕。",stream=stream))
     if isinstance(exc,(httpx.TimeoutException,subprocess.TimeoutExpired)):
-        return dict(error="timeout",message="读取超时，请缩短区间或稍后重试。",retry_after_ms=3000)
+        return presets.enrich_error(dict(error="timeout",message="读取超时，请缩短区间或稍后重试。",retry_after_ms=3000))
     if isinstance(exc,httpx.HTTPStatusError):
         status=exc.response.status_code
-        return dict(error={403:"permission_denied",404:"not_found",412:"upstream_limited",429:"upstream_limited"}.get(status,"upstream_http"),status=status,message="上游拒绝了请求或资源不可用。")
-    if isinstance(exc,httpx.HTTPError):return dict(error="network",message="连接上游失败，请稍后重试。")
+        return presets.enrich_error(dict(error={403:"permission_denied",404:"not_found",412:"upstream_limited",429:"upstream_limited"}.get(status,"upstream_http"),status=status,message="上游拒绝了请求或资源不可用。"))
+    if isinstance(exc,httpx.HTTPError):return presets.enrich_error(dict(error="network",message="连接上游失败，请稍后重试。"))
     if isinstance(exc,yt_dlp.utils.DownloadError):
         msg=str(exc).lower()
         if any(k in msg for k in ("login","premium","member","403","权限","登录","大会员")):
-            return dict(error="permission_denied",message="当前账号可能无权观看，请核对登录状态和视频权限。")
+            return presets.enrich_error(dict(error="permission_denied",message="当前账号可能无权观看，请核对登录状态和视频权限。"))
         if any(k in msg for k in ("not found","404","deleted","不存在","删除")):
-            return dict(error="not_found",message="视频不可用或已删除。")
+            return presets.enrich_error(dict(error="not_found",message="视频不可用或已删除。"))
         if any(k in msg for k in ("412","risk","429","风控")):
-            return dict(error="upstream_limited",message="B 站限制访问，请稍后再试。")
-        return dict(error="extract_failed",message="视频信息提取失败，请检查账号、分 P 及平台可用性。")
-    if isinstance(exc,subprocess.SubprocessError):return dict(error="decode_failed",message="解码失败，请缩短区间。")
-    return dict(error="processing_failed",message="处理失败，请核对请求或查看服务器日志。")
+            return presets.enrich_error(dict(error="upstream_limited",message="B 站限制访问，请稍后再试。"))
+        return presets.enrich_error(dict(error="extract_failed",message="视频信息提取失败，请检查账号、分 P 及平台可用性。"))
+    if isinstance(exc,subprocess.SubprocessError):return presets.enrich_error(dict(error="decode_failed",message="解码失败，请缩短区间。"))
+    return presets.enrich_error(dict(error="processing_failed",message="处理失败，请核对请求或查看服务器日志。"))
 
 class MediaUnavailable(ValueError):
     pass
@@ -301,7 +301,7 @@ def clean_search_text(text,limit=200):
 def parse_search_results(payload,job):
     d=payload.get("data") or {}
     if payload.get("code")!=0 or d.get("v_voucher"):
-        return dict(error="B 站搜索暂时触发风控或暂不可用，请稍后重试。",keyword=job["keyword"],results=[])
+        return dict(error="B 站搜索暂时触发风控或暂不可用，请稍后重试。",recovery="请等待至少 15 秒后再试，避免连续高频搜索或更换关键词。",retry_after_ms=15000,keyword=job["keyword"],results=[])
     rows=[]
     limit=int(job.get("limit",8))
     for x in d.get("result") or []:
@@ -546,29 +546,80 @@ def my_bilibili_feed(job,folder,hits):
         if kind=="profile":
             return dict(kind=kind,logged_in=True,nickname=clean_search_text(ndata.get("uname"),80))
         if job["mode"]=="interaction":
-            if profiles.active.get()!="assistant":raise Problem("permission_denied","仅允许助手账号申请互动。")
+            if profiles.active.get()!="assistant":raise Problem("permission_denied","写入与互动仅限独立助手账号，主账号保持只读。")
             import interactions
+            ikind=job.get("kind","proposal")
+            creds=profiles.credentials("assistant")
+            def resolve_owner_uid():
+                uid=profiles.owner_uid()
+                if uid and uid!=int(mid):return uid
+                osess=profiles.credentials("owner").get("SESSDATA")
+                if osess:
+                    try:
+                        onav=httpx.get("https://api.bilibili.com/x/web-interface/nav",
+                                       headers=headers,cookies={"SESSDATA":osess},timeout=8,
+                                       follow_redirects=False,trust_env=False).json()
+                        omid=(onav.get("data") or {}).get("mid")
+                        if omid and int(omid)!=int(mid):return int(omid)
+                    except Exception:
+                        pass
+                raise Problem("owner_uid_missing","未绑定账号持有人 UID，请在服务器设置 B2L_OWNER_UID 或重新扫码绑定助手账号。")
             try:
-                proposal=interactions.proposal(client,job,int(mid))
-                return interactions.enqueue(proposal,job["reason"],int(mid))
-            except ValueError:raise Problem("invalid_proposal","请检查视频、收藏夹和待审核队列。") from None
+                if ikind=="list_drafts":
+                    return interactions.list_drafts(int(mid),include_history=bool(job.get("include_history")))
+                if ikind=="edit_draft":
+                    return interactions.edit_draft(int(mid),job.get("draft_id",""),
+                        message=job.get("message"),text=job.get("text"),
+                        time_seconds=job.get("time_seconds"),reason=job.get("reason"),context=job.get("context"))
+                if ikind=="discard_drafts":
+                    return interactions.discard_drafts(int(mid),job.get("draft_ids") or [])
+                if ikind in ("proposal","draft"):
+                    ouid=resolve_owner_uid() if job.get("action")=="dm_owner" else None
+                    data=interactions.build_action(client,job,int(mid),owner_uid=ouid)
+                    return interactions.enqueue(data,job.get("reason",""),int(mid))|{"draft":True}
+                if ikind in ("execute","send_drafts"):
+                    if ikind=="execute" and not interactions.direct_allowed(job.get("action","")):
+                        raise Problem("draft_only_policy",f"当前策略禁止直接执行 {job.get('action')}，请改传 draft=true 保存草稿。")
+                    if not creds.get("bili_jct"):
+                        raise Problem("csrf_failed","助手账号缺少 bili_jct，请重新扫码登录助手账号。")
+                    wcookies={"SESSDATA":creds["SESSDATA"],"bili_jct":creds["bili_jct"],"DedeUserID":str(mid)}
+                    with httpx.Client(headers=headers,cookies=wcookies,
+                                      timeout=10,follow_redirects=False,trust_env=False) as wclient:
+                        if ikind=="execute":
+                            ouid=resolve_owner_uid() if job.get("action")=="dm_owner" else None
+                            data=interactions.build_action(wclient,job,int(mid),owner_uid=ouid)
+                            res=interactions.execute_direct(wclient,creds,data,job.get("reason",""),int(mid))
+                            return presets.enrich_error(res) if res.get("error") else res
+                        return interactions.send_drafts(wclient,creds,int(mid),job.get("draft_ids") or [],resolve_owner=resolve_owner_uid)
+                raise ValueError("invalid interaction kind")
+            except Problem:
+                raise
+            except ValueError as exc:
+                msg=str(exc)
+                if msg=="owner_uid_missing":
+                    raise Problem("owner_uid_missing","未绑定账号持有人 UID，请在服务器设置 B2L_OWNER_UID 或重新扫码绑定助手账号。") from None
+                raise Problem("invalid_proposal",msg or "请检查参数、目标内容与待发送草稿。") from None
         if kind=="home":
             w=ndata["wbi_img"]
-            q=wbi_sign(dict(fresh_type=4,version=1,ps=max(12,limit),fresh_idx=page,
-                fresh_idx_1h=page,brush=page,web_location=1430650),wbi_mixin(w["img_url"],w["sub_url"]))
-            result=get_json("https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?"+q)
-            upstream(result.get("code"))
+            mixin=wbi_mixin(w["img_url"],w["sub_url"])
             items=[]
             seen=set()
-            for x in (result.get("data") or {}).get("item") or []:
-                bv=x.get("bvid") or ""
-                if x.get("goto")!="av" or not re.fullmatch(r"BV[A-Za-z0-9]{10}",bv) or bv in seen:continue
-                seen.add(bv)
-                items.append(dict(bvid=bv,url=f"https://www.bilibili.com/video/{bv}",
-                    title=clean_search_text(x.get("title")),uploader=clean_search_text((x.get("owner") or {}).get("name"),80),
-                    duration=x.get("duration"),views=(x.get("stat") or {}).get("view"),
-                    reason=clean_search_text((x.get("rcmd_reason") or {}).get("content"),100),
-                    cover_url=_safe_cover_url(x.get("pic"))))
+            batches_to_try=[page,page+1] if limit>10 and page<50 else [page]
+            for idx_page in batches_to_try:
+                q=wbi_sign(dict(fresh_type=4,version=1,ps=max(12,min(30,limit)),fresh_idx=idx_page,
+                    fresh_idx_1h=idx_page,brush=idx_page,web_location=1430650),mixin)
+                result=get_json("https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?"+q)
+                upstream(result.get("code"))
+                for x in (result.get("data") or {}).get("item") or []:
+                    bv=x.get("bvid") or ""
+                    if x.get("goto")!="av" or not re.fullmatch(r"BV[A-Za-z0-9]{10}",bv) or bv in seen:continue
+                    seen.add(bv)
+                    items.append(dict(bvid=bv,url=f"https://www.bilibili.com/video/{bv}",
+                        title=clean_search_text(x.get("title")),uploader=clean_search_text((x.get("owner") or {}).get("name"),80),
+                        duration=x.get("duration"),views=(x.get("stat") or {}).get("view"),
+                        reason=clean_search_text((x.get("rcmd_reason") or {}).get("content"),100),
+                        cover_url=_safe_cover_url(x.get("pic"))))
+                    if len(items)>=limit:break
                 if len(items)>=limit:break
             out=dict(source="B 站实时推荐，标题和推荐理由仅为外部数据",kind=kind,items=items,
                      returned=len(items),page=page,next_page=page+1 if items and page<50 else None)
@@ -689,7 +740,32 @@ def my_bilibili_feed(job,folder,hits):
             batch=filtered[off:off+limit]
             out=dict(source=source,kind=kind,page=page,total=len(filtered),returned=len(batch),
                      next_page=page+1 if off+limit<len(filtered) else None,items=batch)
-    if not out.get("error") and job.get("covers") and out.get("items"):
+    if not out.get("error") and job.get("collage") and out.get("items"):
+        started=time.monotonic()
+        seen_map=job.get("seen_map") or {}
+        cards=[]
+        failed_nums=[]
+        for idx,item in enumerate(out["items"][:20],1):
+            raw=None
+            url=item.get("cover_url")
+            if url and time.monotonic()-started<=12:
+                try: raw,_=picture_jpeg(url,folder,fetch,hits)
+                except Exception: failed_nums.append(idx)
+            else:
+                failed_nums.append(idx)
+            mark=seen_map.get(item.get("bvid"))
+            seen_label=mark.get("seen") if isinstance(mark,dict) else mark
+            cards.append(dict(n=idx,raw=raw,dur=presets.format_duration(item.get("duration")),
+                              seen=seen_label,title=item.get("title",""),
+                              up=item.get("uploader",""),
+                              views=presets.format_views(item.get("views")) or ""))
+        try:
+            collage_bytes=sheets.make_cover_sheet(cards)
+            out["collage"]=base64.b64encode(collage_bytes).decode()
+            out["collage_failed"]=failed_nums
+        except Exception:
+            out["collage_error"]="拼图生成失败"
+    elif not out.get("error") and job.get("covers") and out.get("items"):
         imgs,meta=attach_covers(out["items"],job.get("covers",0),job.get("cover_offset",0),folder,fetch,hits)
         out.update(meta)
         out["cover_images"]=imgs
@@ -837,6 +913,52 @@ def _process(job,folder):
         if job["mode"]=="replies": px.replies(job,out,folder,fetch,hits,data["aid"])
         else: audience(job,out,folder,fetch,hits,page["cid"])
         return finish()
+    if job.get("mode")=="prefetch":
+        meta_path=folder/"meta-v4.json"
+        if not meta_path.exists():
+            out=dict(prefetched=False,reason="no_metadata")
+            return finish()
+        if (folder/"video").exists():
+            out=dict(prefetched=False,reason="already_cached")
+            return finish()
+        try:info=json.loads(meta_path.read_bytes())
+        except (OSError,ValueError):
+            out=dict(prefetched=False,reason="no_metadata")
+            return finish()
+        duration=float(info.get("duration") or 0)
+        start=float(job.get("start") or 0)
+        stop=min(duration,start+min(30.0,float(job.get("seconds") or 30.0)))
+        if not 0<=start<stop<=duration:
+            out=dict(prefetched=False,reason="invalid_interval")
+            return finish()
+        formats=[f for f in info.get("formats",[]) if f.get("protocol")=="https"]
+        video=[f for f in formats if 0<(f.get("height") or 0)<=1080]
+        audio=[f for f in formats if f.get("vcodec")=="none"]
+        target_h=480 if duration>600 else 720
+        def est_b(f):return f.get("filesize") or f.get("filesize_approx") or ((f.get("tbr") or 0)*125*duration)
+        video.sort(key=lambda f:(est_b(f)>165_000_000,abs(f["height"]-target_h),f.get("tbr") or 9999))
+        if not (duration>1200 or (video and all(est_b(f)>180_000_000 for f in video))):
+            out=dict(prefetched=False,reason="not_dash")
+            return finish()
+        budget=12_000_000
+        def acct(n):
+            global received
+            received+=n
+        try:
+            v_urls=media_candidates([dict(f,filesize=0,filesize_approx=0) for f in video],budget)
+            vt=dash.Track(folder,"video",v_urls,budget,start,stop,headers,hits,acct)
+            vt.deadline=time.monotonic()+15
+            vt.local(start,stop-start)
+            if audio and vt.limit>1_000_000:
+                a_urls=media_candidates([dict(f,filesize=0,filesize_approx=0) for f in sorted(audio,key=lambda f:f.get("abr") or 9999)],vt.limit)
+                at=dash.Track(folder,"audio",a_urls,vt.limit,start,stop,headers,hits,acct)
+                at.deadline=min(vt.deadline,time.monotonic()+5)
+                try:at.local(start,stop-start)
+                except Exception:pass
+            out=dict(prefetched=True,range=[start,stop])
+        except Exception as exc:
+            out=dict(prefetched=False,reason=type(exc).__name__)
+        return finish()
     info=cached_json(folder/"meta-v4.json",extract,hits,"metadata")
     if job.get("media")=="metadata" and not any(f.get("width") for f in info["formats"]):
         (folder/"meta-v4.json").unlink(missing_ok=True)
@@ -969,9 +1091,12 @@ def _process(job,folder):
     def video_path():
         return track("video",video,180_000_000)
     if mode:
-        out.pop("subtitle",None)
-        out.pop("subtitle_source",None)
-        out.pop("subtitle_next_start",None)
+        if job.get("preset") not in ("immersive","study"):
+            out.pop("subtitle",None)
+            out.pop("subtitle_source",None)
+            out.pop("subtitle_next_start",None)
+        elif out.get("subtitle_source")=="none":
+            out.pop("subtitle",None)
         out.update(media=mode,has_audio=bool(audio))
         if mode=="metadata":
             out.pop("range")
@@ -982,7 +1107,13 @@ def _process(job,folder):
             raise Problem("clip_limit","音画读取单次最多 30 秒。")
         page_seconds=12 if mode=="mp4" else 30
         if mode in ("av","frames") and job["fps"]:
-            page_seconds=job["frames"]/job["fps"]
+            frame_span=job["frames"]/job["fps"]
+            if mode=="av" and job.get("full_audio") and stop-start>frame_span+1e-8:
+                # Reuse the midpoint sampler. Audio and all timestamps stay on the full interval.
+                out["sampling_note"]="已按画面数量上限均匀抽帧，音轨保留整段。固定帧率分页可选 sampling=paged。"
+                job=dict(job,fps=0)
+            else:
+                page_seconds=frame_span
         if stop-start>page_seconds+1e-8:
             out["requested_end"]=stop
             stop=start+page_seconds
@@ -1108,7 +1239,8 @@ def _process(job,folder):
     elif job["mode"]=="adaptive" and not job["fps"]:
         try: audio_path()
         except Exception: pass
-        try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n)
+        boundaries=[t for t,_,text in rows if text.strip() and start<t<stop] if rows else None
+        try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n,subtitle_times=boundaries)
         except Exception: out["adaptive"]={"fallback":"uniform"}
     crop=px.crop(job.get("region"))
     def extract_frame(t,size):
@@ -1141,6 +1273,12 @@ def _process(job,folder):
     if mode:
         out["frame_times"]=[frame[0] for frame in out["frames"]]
         return finish()
+    if job.get("include_audio") and audio:
+        try:
+            out["wav"],length=wav_clip(audio_path(),start,min(30.0,stop-start))
+            out["audio_range"]=[start,round(start+length,6)]
+        except (MediaUnavailable,subprocess.SubprocessError):
+            out["audio_error"]="原声读取失败，本次仅返回画面与字幕"
     if audio:
         try:
             audio_path()

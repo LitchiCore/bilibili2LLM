@@ -13,15 +13,18 @@
 | search_bilibili | 按关键词、排序（综合/播放/最新/弹幕/收藏）与时长筛选搜索 B 站视频，返回 BV、标题、UP 主、时长、简介与 cover_url（传 covers=1–6 与 cover_offset 可附带封面 JPEG），可直接转交给 analyze_bilibili。 |
 | my_bilibili | 只读查询当前账号登录信息（profile）、推荐（home）、历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
 | music_features | 0.5 至 30 秒，按 next_start 续读。HTDemucs 分离人声与鼓，RMVPE 估计人声音高，结合频谱变化和自相关估计拍点及 BPM。原始音轨不回传。 |
-| bilibili_home | 读取所选账号的实时推荐。可取封面，连续批次可能重叠。 |
+| bilibili_home | 返回所选账号的精简推荐（1–20 条）与带编号、标题、UP 主、时长的缩略图拼图，附 `SAVED`/`SKIP`/`DONE`/`SEEN`/`PREV` 角标。支持 `refresh`/`next`/`prev`/`current` 快照翻页，可用 `video="#N"` 直接点开。 |
 | read_dynamic | 读取动态 ID、动态链接、opus 和短链接。用 images、offset 翻页读取原帖和转发配图。 |
 | viewing_progress / report_progress | 查看最近进度或记录本地位置和主观感想。不会上报播放心跳。 |
-| propose_interaction | 仅为助手生成待审申请，点赞、投一币、收藏或关注。客户端无法批准。 |
-| analyze_bilibili | 兼容旧参数，增加 region。subtitles=ocr 支持每秒 2、3、4 帧，subtitle_region 可覆盖自动字幕带，24 帧一页。sample 支持最高 30 fps，single 至多 16 张，2x2 至多 32 帧，4x4 至多 96 帧，mixed 至多 64 帧加 8 张独立细节图。字幕、音量、评论配图、GIF 分镜沿用原工具。 |
+| video_shelf | 本地稍后再看（`save`）、主动划走（`skip`）、随手一句话和多标签时间记录（`self_found` / `from_owner` / `for_owner` / `shared_with_owner` / `watched_together`）。`save` 时传 `sync_bili=true` 可同步到 B 站稍后再看。 |
+| propose_interaction | 兼容旧版，仅保存待审申请，不直接发送。 |
+| bilibili_interact | 默认直接发送，每次投币消耗一枚硬币。 仅限助手账号（主账号保持只读）：统一处理 `comment`/`reply`/`danmaku`/`dynamic`/`like`/`coin`/`favorite`/`follow`/`watchlater_add`/`watchlater_del`/`create_folder`/`dm_owner`。`dm_owner` 仅向绑定的账号持有人 UID 私信分享文字或视频卡片+时间戳（无每日指标；卡片成功附言失败返回 `dm_partial`）。支持 `draft=true`、场景 `context` 与 `B2L_DAILY_COIN_LIMIT` 投币预算。 |
+| interaction_drafts | 管理助手账号草稿：`list`（含按类型统计、去重提醒与发送节奏）、`edit`（修改措辞/时间/场景摘要/理由）、`send`（批量发送 ≤10 条）、`discard`（丢弃）。超时标记 `unknown` 且不自动重试。 |
+| analyze_bilibili | 兼容旧参数，支持 `preset`（`glance`/`casual`/`immersive`/`study`/`forensic`）、`#N` 首页编号与默认分散弹幕；`casual`/`immersive` 默认附带连续原声与稀疏抽帧。同视频续看自动省略重复简介/标签，长视频首次返回附带章节与弹幕热点。 |
 | video_timeline | frames[].subtitles 按帧时间匹配字幕来源，以原片秒数合并证据，默认只读索引，collect=true 补采一页。images=0–6。 |
 | video_coverage | 按分 P 查看章节、切镜、画面采样点及音频、字幕、MP4 区间，最多 24 格。 |
-| watch_next | 按会话续看，返回 continuation.cursor 时须在本聊天回传 cursor。可传 bv、page、start 明确起点。不会控制播放器。 |
-| video_metadata | 简介、封面、UTC 发布时间、标签、播放/点赞/投币/收藏等统计、合集、分 P、章节。cover=true 返回图片，refresh=true 重取统计。快照时刻见 fetched_utc。合集最多列 60 集，分 P 最多列 100 条。上游缺项时可能为空。 |
+| watch_next | 按会话续看并自动携带 `resume_context`（章节、前几句字幕、上次感想/笔记），支持 `preset` 与默认自适应抽帧、分散弹幕。返回 continuation.cursor 时须在本聊天回传 cursor。不会控制播放器。 |
+| video_metadata | 简介、封面、UTC 发布时间、标签、播放/点赞/投币/收藏等统计、合集、分 P、章节与长视频 `danmaku_hotspots` 弹幕热点。cover=true 返回图片，refresh=true 重取统计。合集最多列 60 集，分 P 最多列 100 条。 |
 | scan_text | 本地 RapidOCR PP-OCRv6，按 step 秒采样，可指定区域和关键词。单次至多 48 帧，返回至多 60 条，完整结果入库。t 与 last_seen 是首末采样点，box 为原画位置。相同位置的连续近似框按相同文本合并，短暂文字可能漏采。 |
 | scene_changes | 每批 120 秒，1/2/4 Hz。返回最强 40 处变化，存储全部差分和切镜候选。光照和相机运动可能导致误报。 |
 | audio_features | 每批至多 120 秒，0.5 秒一组基频和 dBFS，低能量区间、字幕间隙与字幕单位/分钟。events 控制 YAMNet 英文事件标签，speakers 启用说话人分段，chart 返回时间对齐频谱、基频和音量图。分段编号只在同一批有效，不输出人声分轨。混音基频不等于某个人的音高，低能量不等于停顿。事件、音高、语速和说话人均不能证明身份或情绪。 |
@@ -54,7 +57,7 @@ ChatGPT 可按需读取 `vision_help(topic="sampling")`。分段下载时超过 
 
 ChatGPT 网页端首选 `media="av"`。2026-12-15 使用 GPT-6.3 Astra 实测，网页模型可以直接听 WAV、看同期 JPEG。MP4 仅显示为资源对象，无法在该次聊天中直接解码。[实测记录](TEST-REPORT.md)
 
-`read_bilibili_media(video="BV18sGgzFEz1", start=10, seconds=6, fps=2)` 返回 12 张带原片时间的 JPEG 和一段 24 kHz 单声道 PCM WAV。只听声音可选 `media="audio"`，只看画面可选 `frames`。默认 `av` 均匀采样，单页上限 16 帧，音轨同步截到该页末尾。按 `next_start` 和 `requested_end` 续取。时间区间左闭右开，画面时间为请求采样点，实际音轨范围见 `audio_range`。请提供视频链接或 BV 号。直接传带时间码的链接时显式 start 优先。
+`read_bilibili_media(video="BV18sGgzFEz1", start=10, seconds=6, fps=2)` 返回 12 张带原片时间的 JPEG 和一段 24 kHz 单声道 PCM WAV。只听声音可选 `media="audio"`，只看画面可选 `frames`。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。时间区间左闭右开，画面时间为请求采样点，实际音轨范围见 `audio_range`。请提供视频链接或 BV 号。直接传带时间码的链接时显式 start 优先。
 
 需要一整段声音时用 `sampling="adaptive", seconds=30, max_frames=16`。av 和 frames 支持自适应选帧，忽略 fps，分时段考虑镜头、运动、可用的字幕起点、画面下部变化和可用音频的能量变化。av 原声保持连续，每页最长 30 秒。检查实际返回的 audio_range 和 frame_times。video_coverage 按原片秒数去重，分别给出画面采样、WAV 交付、已入库字幕和 MP4 资源区间。读取媒体不会推进 watch_next，也无法补记旧版本未保存的调用。
 

@@ -40,12 +40,38 @@ def metadata(job,out,folder,fetch,hits,info):
         col=d.get("ugc_season") or {}
         episodes=[dict(bvid=e.get("bvid"),title=e.get("title")) for section in col.get("sections",[]) for e in section.get("episodes",[])]
         chapters=[dict(start=c.get("start_time"),end=c.get("end_time"),title=c.get("title")) for c in info.get("chapters") or []]
-        return dict(source="Bilibili",fetched_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        hotspots=[]
+        dur=float(out.get("duration") or 0)
+        if dur>=180:
+            try:
+                from xml.etree import ElementTree
+                from observation import danmaku_hotspots
+                page_idx=max(0,min(int(out.get("page",1))-1,len(d.get("pages") or [])-1))
+                cid=d["pages"][page_idx]["cid"] if d.get("pages") else None
+                if cid and str(cid).isdigit():
+                    dm_path=folder/"danmaku"
+                    if not dm_path.exists():
+                        tmp_dm=folder/f"danmaku.{os.getpid()}.part"
+                        fetch(f"https://comment.bilibili.com/{cid}.xml",tmp_dm,5_000_000)
+                        tmp_dm.replace(dm_path)
+                    else:
+                        hits.add("danmaku")
+                    raw_dm=dm_path.read_bytes()
+                    if b"<!DOCTYPE" not in raw_dm.upper():
+                        parsed=sorted((round(float(el.attrib["p"].split(",")[0]),3),(el.text or "")[:120],"")
+                                      for el in ElementTree.fromstring(raw_dm).findall("d"))
+                        hotspots=danmaku_hotspots(parsed,dur)
+            except Exception:
+                hotspots=[]
+        meta=dict(source="Bilibili",fetched_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             published_utc=datetime.fromtimestamp(d["pubdate"],timezone.utc).isoformat(),description=d["desc"][:6000],
             tags=tags,cover_url=d["pic"].replace("http:","https:"),statistics={k:d["stat"].get(k) for k in
             ("view","like","coin","favorite","reply","share","danmaku")},chapters=chapters,
             parts=[dict(page=p["page"],title=p["part"],duration=p["duration"]) for p in d["pages"][:100]],
             collection=dict(title=col.get("title"),id=col.get("id"),total=col.get("ep_count"),episodes=episodes[:60]) if col else None)
+        if hotspots:
+            meta["danmaku_hotspots"]=hotspots
+        return meta
     path=folder/("details-"+str(out["page"])+".json")
     if job.get("refresh") or (path.exists() and time.time()-path.stat().st_mtime>300):path.unlink(missing_ok=True)
     out["metadata"]=cached_json(path,load,hits,"details")

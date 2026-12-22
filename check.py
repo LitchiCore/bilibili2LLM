@@ -53,6 +53,33 @@ print(rpc("initialize",protocolVersion="2025-11-25",capabilities={},clientInfo=d
 print([t["name"] for t in rpc("tools/list")["tools"]])
 def call(name,**kw):return rpc("tools/call",name=name,arguments=kw)["content"]
 import json,time
+if "--experience" in sys.argv:
+    def inspect_tool(name,**args):
+        res=rpc("tools/call",name=name,arguments=args)
+        assert not res.get("isError"),name
+        blocks=res["content"]
+        data=json.loads(blocks[0]["text"])
+        assert not data.get("index_error")
+        return data,[x["type"] for x in blocks]
+    names={t["name"] for t in rpc("tools/list")["tools"]}
+    assert {"video_shelf","bilibili_interact","interaction_drafts","propose_interaction"}<=names
+    home,blocks=inspect_tool("bilibili_home",account="assistant",limit=8)
+    assert home["items"] and "image" in blocks
+    batch=home["batch_id"]
+    snap,_=inspect_tool("bilibili_home",account="assistant",action="current",batch_id=batch)
+    assert snap["items"][0]["bv"]==home["items"][0]["bv"]
+    v,_=inspect_tool("video_metadata",account="assistant",video=f"#1@{batch}")
+    assert v["bvid"]==home["items"][0]["bv"]
+    inspect_tool("video_shelf",account="assistant",action="list",limit=1)
+    if "--write" in sys.argv:inspect_tool("interaction_drafts",action="list")
+    bv="BV18sGgzFEz1"
+    _,blocks=inspect_tool("analyze_bilibili",video=bv,preset="casual",start=10,end=15,subtitles="none")
+    assert "audio" in blocks and "image" in blocks
+    d,blocks=inspect_tool("read_bilibili_media",video=bv,preset="immersive",start=90,seconds=3,max_frames=4)
+    assert len(d["frame_times"])==4 and "audio" in blocks
+    d,blocks=inspect_tool("watch_next",bv=bv,preset="casual",start=80,seconds=4,subtitles="none")
+    assert d.get("resume_context") and "audio" in blocks
+    print("collage + snapshot + shelf + presets + resume PASS")
 if "--accounts" in sys.argv:
     catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
     assert "watch_video" not in catalog and c.post("/watch/tick",json={}).status_code==404
@@ -95,6 +122,15 @@ if "--media" in sys.argv:
         return info,blocks[1:]
     meta,_=read("metadata")
     print("source",meta["width"],meta["height"],meta["source_fps"],meta["has_audio"],flush=True)
+    for extra in ({},{"fps":2}):
+        info,blocks=read("av",start=10,seconds=4,max_frames=2,**extra)
+        assert info["range"]==info["audio_range"]==[10,14]
+        assert info["frame_times"]==[11,13] and "next_start" not in info
+        sound=next(b for b in blocks if b["type"]=="audio")
+        with wave.open(io.BytesIO(base64.b64decode(sound["data"]))) as wav:
+            assert wav.getnframes()==96000 and wav.getframerate()==24000
+    info,_=read("av",start=10,seconds=4,max_frames=2,fps=2,sampling="paged")
+    assert info["audio_range"]==[10,11] and info["next_start"]==11
     info,blocks=read("av",start=15,seconds=5,fps=4)
     assert info["next_start"]==19 and info["range"]==[15,19]
     assert len([b for b in blocks if b["type"]=="image"])==16

@@ -37,12 +37,13 @@ def media_ranges(v,start,end):
     """Clip delivered WAVs, caption cues and opaque MP4 resources independently."""
     groups={"audio":[],"subtitle":[],"mp4":[]}
     for row in lib.db.execute("""SELECT kind,t,until,detail FROM entries WHERE v=? AND
-            (kind='subtitle' OR (kind='interval' AND body='media')) AND t<? AND until>?""",
+            (kind='subtitle' OR kind='interval') AND t<? AND until>?""",
             (v,end,start)):
         left,right=row["t"],row["until"]
         kind=row["kind"]
         if kind=="interval":
             detail=json.loads(row["detail"])
+            if not isinstance(detail,dict):continue
             if detail.get("audio_range"):
                 kind="audio"
                 left,right=detail["audio_range"]
@@ -169,4 +170,33 @@ def position(bv,page,start,scope):
         if v:return v,0
         raise ValueError("本会话没有可用位置。请传本聊天上次的 continuation.cursor，或用 bv、page、start 明确起点。")
     return row["v"],row["pos"] if row["pos"]<row["duration"]-1e-6 else None
+
+def resume_context(v,start):
+    """Build compact context when resuming a video past 0s (chapter, recent lines, thought/note)."""
+    if not start or start<=0:return None
+    row=lib.db.execute("SELECT duration,meta,title FROM videos WHERE v=?",(v,)).fetchone()
+    if not row:return None
+    duration=row["duration"] or 0
+    meta=json.loads(row["meta"] or "{}")
+    ctx=dict(resumed_from=round(float(start),1))
+    if duration>0:
+        ctx["watched_pct"]=round(min(100.0,float(start)/duration*100.0),1)
+    chapters=meta.get("chapters") or []
+    cur_ch=next((c for c in chapters if c.get("start") is not None and c["start"]<=start<(c.get("end") or duration)),None)
+    if cur_ch:
+        ctx["chapter"]=dict(title=cur_ch.get("title"),start=cur_ch.get("start"),end=cur_ch.get("end"))
+    next_ch=next((c for c in chapters if c.get("start") is not None and c["start"]>start),None)
+    if next_ch:
+        ctx["next_chapter"]=dict(title=next_ch.get("title"),start=next_ch.get("start"))
+    subs=list(lib.db.execute("""SELECT t,body FROM entries WHERE v=? AND kind='subtitle'
+        AND t<? AND until>=? ORDER BY t DESC LIMIT 3""",(v,start,max(0.0,start-25.0))))
+    if subs:
+        ctx["prev_subtitles"]=[[round(r["t"],1),(r["body"] or "")[:120]] for r in reversed(subs)]
+    prow=lib.db.execute("SELECT thought FROM progress WHERE v=?",(v,)).fetchone()
+    if prow and (prow["thought"] or "").strip():
+        ctx["last_thought"]=prow["thought"].strip()[:200]
+    nrow=lib.db.execute("SELECT body FROM entries WHERE v=? AND kind='note' ORDER BY id DESC LIMIT 1",(v,)).fetchone()
+    if nrow and (nrow["body"] or "").strip():
+        ctx["last_note"]=nrow["body"].strip()[:200]
+    return ctx
 

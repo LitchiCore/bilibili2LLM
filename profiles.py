@@ -22,6 +22,15 @@ def credentials(account=None):
 def session():
     return credentials().get("SESSDATA","")
 
+def owner_uid():
+    env_uid=os.environ.get("B2L_OWNER_UID","").strip()
+    if env_uid.isdigit() and int(env_uid)>0:
+        return int(env_uid)
+    saved=credentials("assistant").get("owner_mid")
+    if isinstance(saved,int) and saved>0:
+        return saved
+    return None
+
 def save_login(account,mid,sess,csrf,owner_mid=None):
     dest=path(account)
     mid=int(mid)
@@ -31,7 +40,7 @@ def save_login(account,mid,sess,csrf,owner_mid=None):
         if not csrf or not owner_mid:raise ValueError("cannot verify accounts")
         if mid==int(owner_mid):raise ValueError("same account")
         if bound and mid!=bound:raise ValueError("different assistant")
-        raw=json.dumps(dict(mid=mid,SESSDATA=sess,bili_jct=csrf))
+        raw=json.dumps(dict(mid=mid,SESSDATA=sess,bili_jct=csrf,owner_mid=int(owner_mid)))
     else:
         if mid==bound:raise ValueError("same account")
         raw=sess

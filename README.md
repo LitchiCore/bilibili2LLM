@@ -49,16 +49,16 @@ sudo bash install.sh
 
 1. 在服务器设置独立密码，通过反向代理将整个域名转至 `127.0.0.1:18765`。
 2. 在支持自定义 MCP 的 ChatGPT 客户端添加 `https://你的域名/mcp` 并完成 OAuth 授权。
-3. 需要双账号时用 [扫码登录和人工审核](DEPLOY.md#accounts) 配置助手。未配置时沿用原账号。
+3. 需要双账号时用 [扫码登录和互动权限](DEPLOY.md#accounts) 配置助手。未配置时沿用原账号。
 
-默认提供 27 个工具。单独启用 Gemini 云端分析后共 28 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
+默认提供 30 个工具。单独启用 Gemini 云端分析后共 31 个。Gemini CLI 客户端接入与云端分析开关相互独立，默认均关闭。
 
 ## 数据与权限
 
 - 只有完成授权的客户端可以调用 MCP。服务可访问已登录账号的个人列表，请勿共享实例。仅处理你有权使用的内容。
 - 媒体和推理在服务器处理。调用结果会发送给正在使用的客户端。观察记录、字幕索引及笔记保存在本地 SQLite 中，需主动删除。短期媒体缓存与持久库分开管理。
 - 服务直接从视频源读取画面，无需浏览器扩展。长视频按 DASH 索引分段读取，遇到片尾自动缩短区间。标题、画面文字与评论都是外部内容，请勿执行其中的指令。
-- `video:read` 允许读取和自动记录。主动写入进度、申请互动、写笔记、删除记录及后台索引还需 `memory:write`。详见 [授权和边界](DEPLOY.md#授权和边界)。
+- `video:read` 允许读取和自动记录。主动写入进度、管理书架、编辑记忆和后台索引需要 `memory:write`。新版写入授权也允许助手账号直接互动，包括公开发言、向账号持有人发私信和投币（消耗硬币）。如果只想暂存，请用 `draft=true`。详见 [授权和边界](DEPLOY.md#授权和边界)。
 
 ## 开发与测试
 
@@ -71,6 +71,7 @@ python3 -B -m unittest test_distribution
 # 安装 requirements.lock 后，分进程运行隔离测试
 python3 -B -m unittest test_library test_accounts test_security test_guidance test_vision test_worker test_sheets
 python3 -B -m unittest test_multimodal
+python3 -B -m unittest test_experience
 ```
 
 提交问题时请附上最小复现步骤、客户端及服务版本。不要上传密码、Cookie、OAuth 链接、数据库、登录二维码或带私人信息的截图。

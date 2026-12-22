@@ -9,6 +9,7 @@ class GuideTest(unittest.TestCase):
         self.assertIn("无固定观看流程",guide())
         self.assertIn("frames[].subtitles",guide("timeline"))
         self.assertIn("504",guide("performance"))
+        self.assertIn("focus_time",guide("sampling"))
         self.assertIn("什么梗",guide())
         for term in ("danmaku=True","danmaku_offset","density","可见池","打字有延迟"):
             self.assertIn(term,guide("danmaku"))

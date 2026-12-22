@@ -43,7 +43,7 @@ curl -i "$BASE/mcp"  # 未携带令牌应返回 401
 
 <a id="accounts"></a>
 
-## 3. 扫码登录和人工审核
+## 3. 扫码登录和互动权限
 
 公开内容可先尝试匿名读取。个人列表和部分媒体需要本人有权使用的账号。在 Windows 安装 Python、Tk、Pillow 和 OpenSSH，事先通过正常 SSH 登录核实服务器主机密钥、配置 SSH 别名和密钥登录。
 
@@ -58,14 +58,25 @@ pythonw login.pyw my-ssh-alias assistant
 
 `viewing_progress` 查本地位置。`report_progress` 记录秒数和可选感想。服务不调用 B 站播放心跳接口。普通读取仍可能产生平台访问记录。
 
-`propose_interaction` 需要 memory:write，限助手申请点赞、投一币、收藏或关注视频作者。申请有效期 24 小时。MCP 不提供批准接口。Windows 用户通过已验证的 SSH 别名进入终端逐条审核。
+### 助手互动
 
-```powershell
-.\review.ps1 my-ssh-alias
-.\review.ps1 my-ssh-alias 0123456789abcdef
+新版 `memory:write` 授权页会明确列出对外互动能力。只有在该页完成授权的连接才能直接发送。旧授权刷新后仍然保留原权限。若 ChatGPT 提示连接过期，请在设置中的插件详情页找到原账号，选择「重新连接」，在本人域名核对权限后登录。更新工具后点「刷新工具」。B 站扫码仅用于恢复 B 站登录。
+
+- `bilibili_interact` 限助手账号，默认直接执行。支持评论、回复、弹幕、动态、点赞、投币、收藏、关注、收藏夹和稍后再看。`dm_owner` 只发给绑定的账号持有人。请遵守平台规则，仅在你授权的范围内使用。
+- `draft=true` 暂存 24 小时。`interaction_drafts` 可列出、编辑、丢弃或发送指定草稿。旧 `propose_interaction` 继续只生成待审申请，原四种动作仍可通过 `review.ps1` 审核。记录存于 `/var/lib/vision-media/review.sqlite`，访问时清理 30 天前的记录。
+- `video_shelf` 默认只保存本地记录。助手使用 `save` 并显式指定 `sync_bili=true` 时才同步到平台稍后再看。观看进度不在同步范围内。
+- `unknown` 表示结果未知，核对平台记录后再决定是否继续。私信视频卡片已发送、附言失败时，只补文字。
+
+可在 `/etc/vision/interactions.env` 中调整以下默认值，修改后重启 bilibili2LLM-media。各开关可设为 0，投币预算为 0 时拒绝投币。命令行人工审核如需相同的自定义预算，请在启动时传入同名环境变量。
+
+```ini
+B2L_DAILY_COIN_LIMIT=2
+B2L_DIRECT_PUBLIC_POSTS=1
+B2L_AUTO_DM_OWNER=1
+B2L_DIRECT_LIGHT_ACTIONS=1
 ```
 
-第二条命令用实际申请 ID 替换示例。核对账号、目标、理由和平台规则，输入 `approve <id>` 才会发出一条请求。投币会花一枚硬币。输入 `reject <id>` 拒绝，直接回车保留。发送结果不明时先在平台核对，勿重复申请。也可在服务器运行 `sudo -u vision-media /opt/bilibili2LLM/.venv/bin/python -B /opt/bilibili2LLM/interactions.py`。队列数据库位于 `/var/lib/vision-media/review.sqlite`，访问时清理 30 天前的记录。
+每次投币 1 枚，按最近 24 小时统计，发送中及结果未知也占预算。预取默认关闭，可在 `/etc/vision/features.env` 设置 `B2L_PREFETCH=1` 并重启 API。首页拼图建议安装 Noto Sans CJK，保留最近 20 批快照。
 
 ## 授权和边界
 
@@ -104,6 +115,8 @@ sudo journalctl -u bilibili2LLM-api -u bilibili2LLM-media -n 60 --no-pager
 sudo -u vision-media env VISION_GPU_TEST=1 .venv/bin/python -B -m unittest -v test_vision
 sudo .venv/bin/python check.py --public --media --adaptive
 ```
+
+双账号环境可用 `--experience` 检查推荐拼图、按编号打开视频、书架、音画预设及续看上下文。`--media` 也验证 4 秒两帧的完整音轨和显式分页。测试不发送平台互动。
 
 双账号配置完成后可加 `--accounts` 验证两侧登录、默认推荐、公开动态配图、长视频分段和本地进度。测试会在助手观察库留下样本位置，不会发送互动请求。
 

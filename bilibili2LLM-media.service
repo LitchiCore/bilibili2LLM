@@ -9,6 +9,7 @@ Group=vision-api
 SupplementaryGroups=vision-media
 WorkingDirectory=/opt/bilibili2LLM
 EnvironmentFile=-/etc/vision/gemini.env
+EnvironmentFile=-/etc/vision/interactions.env
 ExecStart=/opt/bilibili2LLM/.venv/bin/python -B worker.py
 Restart=always
 RestartSec=3

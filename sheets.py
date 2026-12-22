@@ -2,6 +2,7 @@
 import base64
 import io
 import math
+import os
 from PIL import Image,ImageDraw,ImageFont
 
 LIMITS={"single":16,"2x2":32,"4x4":96,"mixed":64}
@@ -104,3 +105,154 @@ def render(out,selected,job,layout,extract):
             _,t,raw=batch[len(batch)//2]
             out["representatives"].append([t,base64.b64encode(raw).decode()])
 
+SEEN_BADGES={
+    "saved":("SAVED","#0f766e","#ccfbf1"),
+    "skipped":("SKIP","#475569","#e2e8f0"),
+    "watched":("DONE","#14532d","#bbf7d0"),
+    "opened":("SEEN","#1e3a5f","#bae6fd"),
+    "shown":("PREV","#334155","#cbd5e1"),
+}
+
+_CJK_FONT_CACHE={}
+_CJK_FONT_PATHS=(
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/simsun.ttc",
+)
+
+def _load_cjk_font(size):
+    size=int(size)
+    if size in _CJK_FONT_CACHE:
+        return _CJK_FONT_CACHE[size]
+    env_font=os.environ.get("B2L_CJK_FONT","").strip()
+    candidates=((env_font,) if env_font else ())+_CJK_FONT_PATHS
+    font=None
+    for path in candidates:
+        if not path or not os.path.isfile(path):continue
+        try:
+            font=ImageFont.truetype(path,size=size)
+            break
+        except OSError:
+            continue
+    if font is None:
+        font=ImageFont.load_default(size=size)
+    _CJK_FONT_CACHE[size]=font
+    return font
+
+def _text_width(pen,text,font):
+    try:return pen.textlength(text,font=font)
+    except AttributeError:
+        bb=pen.textbbox((0,0),text,font=font)
+        return bb[2]-bb[0]
+
+def _truncate_text(pen,text,font,max_w):
+    if not text or _text_width(pen,text,font)<=max_w:
+        return text
+    ell="…"
+    out=""
+    for ch in text:
+        if _text_width(pen,out+ch+ell,font)>max_w:
+            break
+        out+=ch
+    return out+ell if out else ell
+
+def _wrap_lines(pen,text,font,max_w,max_lines=2):
+    text=" ".join(str(text or "").split())
+    if not text:return []
+    lines=[]
+    cur=""
+    for i,ch in enumerate(text):
+        if _text_width(pen,cur+ch,font)<=max_w:
+            cur+=ch
+        else:
+            if len(lines)==max_lines-1:
+                lines.append(_truncate_text(pen,cur+text[i:],font,max_w))
+                return lines
+            if cur:lines.append(cur)
+            cur=ch
+    if cur:lines.append(cur)
+    return lines[:max_lines]
+
+def make_cover_sheet(cards,budget=950_000):
+    """Render 1-20 numbered homepage thumbnails with title, uploader, duration and status badges."""
+    if not cards:raise ValueError("no cards")
+    count=len(cards)
+    cols=4 if count>9 else (3 if count>4 else max(1,min(2,count)))
+    rows=math.ceil(count/cols)
+    cell_w=min(440,1760//cols)
+    thumb_h=round(cell_w*9/16)
+    footer_h=68
+    cell_h=thumb_h+footer_h
+    canvas=Image.new("RGB",(cols*cell_w,rows*cell_h),"#0f172a")
+    pen=ImageDraw.Draw(canvas)
+    font_num=ImageFont.load_default(size=max(16,thumb_h//12))
+    font_tag=ImageFont.load_default(size=max(13,thumb_h//15))
+    font_title=_load_cjk_font(15)
+    font_meta=_load_cjk_font(13)
+    pad=2
+    for i,card in enumerate(cards):
+        col,row=i%cols,i//cols
+        x,y=col*cell_w,row*cell_h
+        n=int(card.get("n",i+1))
+        raw=card.get("raw")
+        pasted=False
+        tw,th=cell_w-pad*2,thumb_h-pad
+        if raw:
+            try:
+                with Image.open(io.BytesIO(raw)) as im:
+                    im=im.convert("RGB")
+                    ratio=max(tw/max(im.width,1),th/max(im.height,1))
+                    rw,rh=max(tw,round(im.width*ratio)),max(th,round(im.height*ratio))
+                    resized=im.resize((rw,rh),Image.Resampling.LANCZOS)
+                    left,top=(rw-tw)//2,(rh-th)//2
+                    canvas.paste(resized.crop((left,top,left+tw,top+th)),(x+pad,y+pad))
+                    pasted=True
+            except Exception:
+                pasted=False
+        if not pasted:
+            pen.rectangle((x+pad,y+pad,x+cell_w-pad-1,y+thumb_h-1),fill="#1b2636",outline="#334155")
+            label=f"#{n}"
+            bb=pen.textbbox((0,0),label,font=font_num)
+            pen.text((x+(cell_w-(bb[2]-bb[0]))//2,y+(thumb_h-(bb[3]-bb[1]))//2),label,fill="#94a3b8",font=font_num)
+        num_txt=f"#{n:02}"
+        nb=pen.textbbox((0,0),num_txt,font=font_num)
+        nw,nh=nb[2]-nb[0]+12,nb[3]-nb[1]+8
+        pen.rectangle((x+8,y+8,x+8+nw,y+8+nh),fill="#0f172a",outline="#475569")
+        pen.text((x+14,y+10),num_txt,fill="#ffe685",font=font_num)
+        seen=card.get("seen")
+        if seen in SEEN_BADGES:
+            txt,bg,fg=SEEN_BADGES[seen]
+            sb=pen.textbbox((0,0),txt,font=font_tag)
+            sw,sh=sb[2]-sb[0]+10,sb[3]-sb[1]+6
+            pen.rectangle((x+cell_w-sw-8,y+8,x+cell_w-8,y+8+sh),fill=bg,outline="#475569")
+            pen.text((x+cell_w-sw-3,y+10),txt,fill=fg,font=font_tag)
+        dur=card.get("dur") or ""
+        if dur:
+            db=pen.textbbox((0,0),dur,font=font_tag)
+            dw,dh=db[2]-db[0]+10,db[3]-db[1]+6
+            pen.rectangle((x+cell_w-dw-8,y+thumb_h-dh-6,x+cell_w-8,y+thumb_h-6),fill="#0f172a",outline="#475569")
+            pen.text((x+cell_w-dw-3,y+thumb_h-dh-4),dur,fill="#f8fafc",font=font_tag)
+        # Footer below thumbnail: title (up to 2 lines) + UP / views / duration row.
+        fy=y+thumb_h
+        pen.rectangle((x+pad,fy,x+cell_w-pad-1,y+cell_h-pad-1),fill="#111c2d",outline="#1e293b")
+        inner_w=cell_w-20
+        title_lines=_wrap_lines(pen,card.get("title") or "",font_title,inner_w,max_lines=2)
+        for li,line in enumerate(title_lines):
+            pen.text((x+10,fy+6+li*19),line,fill="#f8fafc",font=font_title)
+        right_parts=[p for p in (card.get("views") or "",dur) if p]
+        right_txt=" · ".join(right_parts)
+        rw_px=_text_width(pen,right_txt,font_meta) if right_txt else 0
+        up_max=max(40,inner_w-rw_px-10) if right_txt else inner_w
+        up_txt=_truncate_text(pen,card.get("up") or "",font_meta,up_max)
+        my=y+cell_h-22
+        if up_txt:
+            pen.text((x+10,my),up_txt,fill="#94a3b8",font=font_meta)
+        if right_txt:
+            pen.text((x+cell_w-10-rw_px,my),right_txt,fill="#cbd5e1",font=font_meta)
+    return encode(canvas,budget)

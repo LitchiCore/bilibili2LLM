@@ -85,6 +85,26 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(media.Problem):media.post_id(f"[{post}](https://localhost/123456)")
         self.assertEqual(media.canonical_info("[分享](https://www.bilibili.com/video/BV1GJ411x7h7?t=7305)"),("BV1GJ411x7h7",1,7305))
 
+    def test_ambiguous_coin_counts_and_drafts_respect_policy(self):
+        data=review.proposal(self.client,self.job,123)
+        ident=review.enqueue(data,"later",123)["id"]
+        self.client.post.side_effect=httpx.ReadTimeout("lost")
+        with patch.dict("os.environ",B2L_DAILY_COIN_LIMIT="1"):
+            first=review.execute_direct(self.client,self.creds,data,"",123)
+            self.assertEqual(first["error"],"write_ambiguous")
+            batch=review.send_drafts(self.client,self.creds,123,[ident])
+            self.assertEqual(batch["results"][0]["error"],"coin_budget_exceeded")
+            with self.assertRaises(ValueError):
+                review.review(ident,self.client,self.creds,lambda _:"approve "+ident)
+        self.client.post.assert_called_once()
+        dm=review.enqueue(dict(action="dm_owner",receiver_uid=789,message="test"),"",123)["id"]
+        out=review.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:456)
+        self.assertEqual(out["results"][0]["error"],"owner_mismatch")
+        with patch.dict("os.environ",B2L_AUTO_DM_OWNER="0"):
+            out=review.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:789)
+            self.assertEqual(out["results"][0]["error"],"disabled_action")
+        self.client.post.assert_called_once()
+
     def test_index(self):
         b=struct.pack(">I4sI4sIIIIIHHIII",8,b"ftyp",44,b"sidx",0,1,1000,0,0,0,1,20,5000,0)
         self.assertEqual(dash.index(b,72)[1:],([0,5],[52,72]))

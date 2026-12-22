@@ -71,6 +71,7 @@ class MediaTest(unittest.TestCase):
         self.assertEqual(c.post("/token",data=grant()|dict(client_id=a.CLIENT,redirect_uri=a.REDIR)).status_code,400)
         token=c.post("/token",data=grant()).json()
         refresh=dict(client_id=a.GEMINI_CLIENT,grant_type="refresh_token",refresh_token=token["refresh_token"])
+        self.assertEqual(c.post("/token",data=refresh|dict(client_id=a.CLIENT)).status_code,400)
         renewed=c.post("/token",data=refresh).json()
         self.assertEqual(c.post("/token",data=refresh).status_code,400)
         headers={"Authorization":"Bearer "+renewed["access_token"],"Accept":"application/json, text/event-stream"}
@@ -99,6 +100,60 @@ class MediaTest(unittest.TestCase):
             self.assertEqual(c.get("/authorize",params=params).status_code,400)
             self.assertEqual(c.post("/mcp",headers=headers,json={}).status_code,401)
 
+    def test_expired_access_and_failed_refresh(self):
+        import grants
+        a,c=self.auth,self.client
+        a.put("access","short",900,**a.CLAIMS)
+        a.put("refresh","read-only",3600,**a.CLAIMS)
+        body=dict(client_id=a.CLIENT,grant_type="refresh_token",resource=a.AUD,refresh_token="read-only")
+        def invoke(access):
+            headers={"Authorization":"Bearer "+access,"Accept":"application/json, text/event-stream"}
+            return c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method="tools/call",
+                          params=dict(name="vision_help",arguments={})))
+        with patch.object(grants,"clock",return_value=grants.clock()+901):
+            self.assertEqual(invoke("short").status_code,401)
+            self.assertEqual(c.post("/token",data=body|dict(scope="video:read memory:write")).status_code,400)
+            renewed=c.post("/token",data=body).json()
+            self.assertEqual(a.get("access",renewed["access_token"]),a.CLAIMS)
+            self.assertFalse(invoke(renewed["access_token"]).json()["result"].get("isError"))
+            self.assertEqual(c.post("/token",data=body).status_code,400)
+
+    def test_chatgpt_refresh_and_consent(self):
+        a,c=self.auth,self.client
+        verifier=secrets.token_urlsafe(48)
+        params=dict(client_id=a.CLIENT,redirect_uri=a.REDIR,resource=a.AUD,response_type="code",
+                    state="test",scope="video:read memory:write",code_challenge_method="S256",
+                    code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="))
+        page=c.get("/authorize",params=params)
+        self.assertIn("消耗硬币",page.text)
+        with patch.object(a,"PasswordHasher"),patch.dict(os.environ,VISION_HASH="temporary"):
+            result=c.post("/consent",data=dict(user="test-owner",password="test",csrf=page.cookies["__Host-vision"]),
+                          headers={"Origin":a.ISS})
+        data=dict(client_id=a.CLIENT,redirect_uri=a.REDIR,resource=a.AUD,grant_type="authorization_code",
+                  code_verifier=verifier,code=parse_qs(urlsplit(result.headers["location"]).query)["code"][0])
+        token=c.post("/token",data=data).json()
+        def rotate(refresh):
+            return c.post("/token",data=dict(client_id=a.CLIENT,grant_type="refresh_token",refresh_token=refresh)).json()
+        self.assertEqual(a.get("access",token["access_token"]),a.SOCIAL)
+        self.assertEqual(a.get("access",rotate(token["refresh_token"])["access_token"]),a.SOCIAL)
+        a.put("refresh","legacy",300,**a.FULL)
+        old=rotate("legacy")["access_token"]
+        self.assertEqual(a.get("access",old),a.FULL)
+        def interact(access,**args):
+            headers={"Authorization":"Bearer "+access,"Accept":"application/json, text/event-stream"}
+            return c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method="tools/call",
+                params=dict(name="bilibili_interact",arguments=dict(action="coin",bv="BV18sGgzFEz1",**args)))).json()["result"]
+        import httpx
+        with patch.object(self.server.httpx,"AsyncClient") as worker:
+            worker.return_value.__aenter__.return_value.post.return_value=httpx.Response(200,json=dict(executed=True))
+            self.assertTrue(interact(old)["isError"])
+            self.assertTrue(interact(token["access_token"],account="owner")["isError"])
+            worker.assert_not_called()
+            result=interact(token["access_token"])
+            self.assertFalse(result.get("isError"),result)
+            job=worker.return_value.__aenter__.return_value.post.call_args.kwargs["json"]
+            self.assertEqual((job["account"],job["kind"]),("assistant","execute"))
+
     def test_audio_and_frames(self):
         import media
         root=Path(self.tmp.name)
@@ -119,6 +174,13 @@ class MediaTest(unittest.TestCase):
         with wave.open(io.BytesIO(base64.b64decode(av["wav"]))) as wav:
             self.assertEqual((wav.getframerate(),wav.getnframes()),(24000,38400))
         self.assertNotIn("wav",process("frames"))
+        job.update(full_audio=True,frames=2)
+        capped=process("av")
+        self.assertEqual(capped["audio_range"],[.5,2.5])
+        self.assertEqual(capped["frame_times"],[1,2])
+        self.assertNotIn("next_start",capped)
+        self.assertEqual(process("frames")["next_start"],.7)
+        job.update(full_audio=False,frames=16)
         self.assertIn(b"ftyp",base64.b64decode(process("mp4")["mp4"])[:16])
         self.assertEqual(process("metadata")["source_fps"],25)
         info["subtitles"]={"zh":[{"data":json.dumps({"body":[{"from":1.22,"to":2,"content":"test"}]})}]}
