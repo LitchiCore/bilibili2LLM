@@ -4,7 +4,7 @@
 
 [部署指南](DEPLOY.md) · [工具列表](TOOLS.md) · [给模型的操作手册](GUIDE.md) · [测试记录](TEST-REPORT.md) · [MIT](LICENSE)
 
-bilibili2LLM 是面向单用户的自托管 MCP 服务。给它一个 BV 号或视频链接，模型可以选择片段、分辨率和采样方式，读取带时间戳的图片、原声、字幕、弹幕和评论。可为助手单独扫码，在独立账号和观察库中浏览推荐、看动态配图和保存本地进度。
+bilibili2LLM 是面向单用户的自托管 MCP 服务。给它一个 BV 号或视频链接，模型可以选择片段、分辨率和采样方式，读取带时间戳的图片、原声、字幕、弹幕和评论。可为助手单独扫码，在独立账号和观察库中浏览推荐、看动态配图和保存本地进度。可选开启助手账号的 [B 站观看历史同步](DEPLOY.md#progress-sync)，主账号始终只读。
 
 服务端取帧、转录和 OCR 无需 OpenAI 或 Gemini API Key。你使用的模型客户端及可选云端分析可能单独计费。仓库不提供公共服务器、账号或模型权重。
 
@@ -71,7 +71,7 @@ sudo bash install.sh
 python3 -B -m unittest test_distribution
 
 # 安装 requirements.lock 后，分进程运行隔离测试
-python3 -B -m unittest test_library test_accounts test_inbox test_security test_guidance test_vision test_worker test_sheets
+python3 -B -m unittest test_library test_accounts test_inbox test_history_sync test_security test_guidance test_vision test_worker test_sheets
 python3 -B -m unittest test_multimodal
 python3 -B -m unittest test_experience
 ```

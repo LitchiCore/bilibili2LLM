@@ -64,7 +64,15 @@ pythonw login.pyw my-ssh-alias assistant
 
 接口参考包括社区整理的[通知查询](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/msg.md)与[私信会话和历史](https://github.com/xrr2016/bilibili-API-collect-backup/blob/master/docs/message/private_msg.md)。
 
-`viewing_progress` 查本地位置。`report_progress` 记录秒数和可选感想。服务不调用 B 站播放心跳接口。普通读取仍可能产生平台访问记录。
+<a id="progress-sync"></a>
+### 助手观看历史同步
+
+默认关闭。本人接受助手账号写入 B 站历史后，在 `/etc/vision/features.env` 增加 `B2L_SYNC_HISTORY=1` 并重启 `bilibili2LLM-api`，随后在客户端刷新工具。删除该行并重启即可停用。此设置对已有完整互动授权的 ChatGPT 连接生效。主账号、普通只读凭据、旧版笔记授权、Gemini CLI 和可选云端分析均不参与。
+
+- 前台音频或音画的成功响应发出后，按 WAV 实际长度保存片段终点。使用 [B 站历史进度接口](https://github.com/felix-huzongkai/bilibili-API-collect-fork/blob/master/docs/video/report.md) 传 aid、对应分 P 的 cid、整数秒 progress 和 CSRF，片尾为 -1。无逐秒播放遥测，不发送心跳、累计时长或播放量请求。片段交付不能证明客户端解码、逐秒播放或模型理解。预览和测试传 `sync_bili=false`，自带 check.py 默认这样做。
+- 仅抽帧、元数据、封面、后台任务和本地手动书签不上报。原始 MP4 交付后返回一次性 receipt，有效期 30 分钟。播放端实际观看后可用 `report_progress` 确认该分 P、该片段内的停止位置。没有确认就不写入。不会批量补传已有书签。
+- API 进程在助手观察库保留每个 BV 和分 P 的最新同步目标，单个后台任务按顺序交给媒体进程，由后者验证账号并访问 B 站。相同或更早的秒数不重复发送，已完成的分 P 不倒退。服务重启会继续未发送项，发送结果不明时只回读。停用期间队列保留。外部客户端更改历史或清空记录不会重置本地去重状态。
+- 用 `viewing_progress` 查询本地 position 与独立的 sync。前台返回 after_delivery 只代表交付后检查。queued/sending 为待处理，verified 为平台近期历史中的 BV、分 P、cid 和位置一致，ahead 表示平台进度更靠前。failed/unverified 检查 sync.recent_failures、登录状态和 `my_bilibili(kind="history")`。历史回读只检查最新 30 项，平台延迟可导致未确认。保留最近 200 条失败摘要，每条视频展示最近 3 条，服务日志不写凭据或私信。
 
 ### 助手互动
 
@@ -72,7 +80,7 @@ pythonw login.pyw my-ssh-alias assistant
 
 - `bilibili_interact` 限助手账号，默认直接执行。支持评论、回复、弹幕、动态、点赞、投币、收藏、关注、收藏夹和稍后再看。`dm_owner` 只发给绑定的账号持有人。请遵守平台规则，仅在你授权的范围内使用。
 - `draft=true` 暂存 24 小时。`interaction_drafts` 可列出、编辑、丢弃或发送指定草稿。旧 `propose_interaction` 继续只生成待审申请，原四种动作仍可通过 `review.ps1` 审核。记录存于 `/var/lib/vision-media/review.sqlite`，访问时清理 30 天前的记录。
-- `video_shelf` 默认只保存本地记录。助手使用 `save` 并显式指定 `sync_bili=true` 时才同步到平台稍后再看。观看进度不在同步范围内。
+- `video_shelf` 默认只保存本地记录。助手使用 `save` 并显式指定 `sync_bili=true` 时才同步到平台稍后再看。观看历史由独立配置决定。
 - `unknown` 表示结果未知，核对平台记录后再决定是否继续。私信视频卡片已发送、附言失败时，只补文字。
 
 可在 `/etc/vision/interactions.env` 中调整以下默认值，修改后重启 bilibili2LLM-media。各开关可设为 0，投币预算为 0 时拒绝投币。命令行人工审核如需相同的自定义预算，请在启动时传入同名环境变量。

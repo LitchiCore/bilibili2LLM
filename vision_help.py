@@ -1,7 +1,7 @@
 """Short, on-demand reference. Never reads user data, fetches a URL or runs inference."""
 from typing import Literal
 
-Topic=Literal["overview","timeline","accounts","inbox","visual","sampling","subtitles","media","audio","music","search","danmaku","community","memory","performance"]
+Topic=Literal["overview","timeline","accounts","inbox","progress","visual","sampling","subtitles","media","audio","music","search","danmaku","community","memory","performance"]
 CHAPTERS={
 "media":("原声、连续画面与音画同步","""read_bilibili_media(video="BV18sGgzFEz1",start=10,seconds=6,fps=2) 返回带原片时间的 JPEG 和同段 WAV。听语气、笑声、唱腔可选 media="audio"，动作细节选 frames，音画卡点选 av。支持 preset="glance"/"casual"/"immersive"/"study"/"forensic" 自动选采样（手动参数优先）；immersive 附带分散弹幕与平台字幕，study 保留平台字幕。
 av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。
@@ -11,6 +11,10 @@ ChatGPT 网页端首选 av 同时听声看图；MP4 若只显示资源对象改�
 frames[].subtitles 只列该帧时刻生效的字幕，最多 4 条，保留来源。attached 标记随附图片，每个分 P 最多保留 24 张。图文块在 content_items，须查看图片后再描述。
 watch_next(seconds=30,preset=...) 延续本聊天的观看位置并自动携带 resume_context（当前/下一章节、前几句字幕、上次感想或笔记），默认自适应抽帧与分散弹幕。有 continuation.cursor 时原样回传，finished=true 停止。
 video_coverage(bv=...,step=30) 每页 24 格，查看章节、切镜、采样点及音频/字幕/MP4 区间。按需补看空档，别把零散抽样说成看完了全片。"""),
+"progress":("续看与 B 站历史同步","""同聊天优先用 watch_next(cursor=...)。需要继续听原声时传 preset="casual" 或 "immersive"。跨聊天先查 viewing_progress(bv=...)，用目标分 P 的 position 作 start，或用 sync.position 恢复上次同步的音画位置。read_bilibili_media 本身不移动聊天游标。
+启用同步且有完整授权时，助手前台读取带原声的音画或音频，成功交付后自动保存片段结束位置。预览、诊断用 sync_bili=false。仅抽帧、封面、字幕、预加载、后台索引和主账号均不触发。没有逐秒播放回调，位置不代表播放时长或整片都看过。
+history_sync.state=after_delivery 仅表示交付后会检查。用 viewing_progress 查 sync.state，queued/sending 等待，verified 已回读，ahead 为平台进度更靠前，failed/unverified 查 recent_failures 和 my_bilibili(kind="history")，不要反复重发。target=-1 表示到达片尾。
+report_progress 默认只记本地位置和感想。只有客户端确实播放 MP4 后，才用该片段的 history_sync.receipt 与实际停止秒数确认。不能播放时勿确认。"""),
 "inbox":("消息中心、单聊与关注动态","""用户问“有什么消息”用 bilibili_inbox() 只查未读数，别默认展开私信。两个工具默认 assistant，明确要求查主账号才传 account="owner"，后续沿用同一账号。
 回复、@、收到喜欢分别用 section="replies"、"mentions"、"likes"。followers 是最近关注者，不等于新增未读。community 仅返回社区中心通知标题和时间。
 问谁发了私信用 sessions 看昵称、peer_uid、未读数和时间。另有 unfollowed、strangers、filtered，入口可能重叠。要看指定对话用 thread 加 peer_uid 字符串，in 对方发来，out 该账号发出。图片只标类型。无群聊，不主动发送已读回执。
@@ -52,6 +56,7 @@ invalid_home_index 先调用 bilibili_home 刷新快照。invalid_link 核对动
 
 QUICK={
 "timeline":"画面对台词、续看、查缺口 → video_timeline / watch_next / video_coverage",
+"progress":"断点续看、同步状态、B 站历史回读 → viewing_progress / watch_next / my_bilibili",
 "inbox":"未读、回复与@、赞、最近粉丝、社区中心、单聊、关注动态 → bilibili_inbox / bilibili_feed",
 "accounts":"首页拼图(#N)、稍后再看/关系标记、私信分享与助手互动 → bilibili_home / video_shelf / bilibili_interact / interaction_drafts",
 "visual":"放大、回看、查章节 → analyze_bilibili / video_metadata",

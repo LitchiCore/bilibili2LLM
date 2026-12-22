@@ -154,6 +154,48 @@ class MediaTest(unittest.TestCase):
             job=worker.return_value.__aenter__.return_value.post.call_args.kwargs["json"]
             self.assertEqual((job["account"],job["kind"]),("assistant","execute"))
 
+    def test_disconnect_before_delivery(self):
+        import asyncio,history_sync
+        a=self.auth
+        a.put("access","disconnect",300,**a.SOCIAL)
+        async def fake(scope,receive,send):
+            scope.update(sync_eligible=True,history_delivery={"kind":"audio"})
+            await send(dict(type="http.response.start",status=200,headers=[]))
+            await send(dict(type="http.response.body",body=b'{"result":{"isError":false}}'))
+        async def send(message):
+            if message["type"]=="http.response.body":raise BrokenPipeError()
+        scope=dict(type="http",method="POST",path="/mcp",query_string=b"",headers=[
+            (b"host",a.HOST.encode()),(b"authorization",b"Bearer disconnect"),(b"content-length",b"2")])
+        with patch.object(history_sync,"delivered") as delivered:
+            with self.assertRaises(BrokenPipeError):
+                asyncio.run(self.server.Guard(fake)(scope,None,send))
+            delivered.assert_not_called()
+
+    def test_foreground_history_delivery(self):
+        import httpx,history_sync,profiles
+        a,c=self.auth,self.client
+        a.put("access","history",300,**a.SOCIAL)
+        a.put("access","readonly",300,**a.CLAIMS)
+        bv="BV18sGgzFEz1"
+        def invoke(access,account,**options):
+            headers={"Authorization":"Bearer "+access,"Accept":"application/json, text/event-stream"}
+            payload=dict(account=account,media="audio",bvid=bv,page=1,title="test",duration=10,
+                         range=[0,3],frames=[],audio_range=[0,3],wav="YWJj")
+            with patch.object(self.server,"fetch_worker",return_value=httpx.Response(200,json=payload)):
+                return c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method="tools/call",
+                         params=dict(name="read_bilibili_media",arguments=dict(account=account,video=bv,media="audio",**options)))).json()["result"]
+        with patch.dict(os.environ,B2L_SYNC_HISTORY="1"),patch.object(history_sync,"delivered") as delivered:
+            for args in (("history","owner"),("readonly","assistant")):
+                self.assertFalse(invoke(*args).get("isError"))
+            self.assertFalse(invoke("history","assistant",sync_bili=False).get("isError"))
+            delivered.assert_not_called()
+            result=invoke("history","assistant")
+            self.assertFalse(result.get("isError"),result)
+            self.assertEqual(json.loads(result["content"][0]["text"])["history_sync"]["position"],3)
+            delivered.assert_called_once()
+            self.assertEqual(delivered.call_args.args[1]["end"],3)
+            self.assertEqual(delivered.call_args.args[1]["kind"],"audio")
+
     def test_audio_and_frames(self):
         import media
         root=Path(self.tmp.name)

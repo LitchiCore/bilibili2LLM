@@ -46,6 +46,9 @@ assert c.post("/token",data=refresh).status_code==400
 print("S256 + iss + rotation + replay PASS",flush=True)
 c.headers.update({"Authorization":"Bearer "+r.json()["access_token"],"Accept":"application/json, text/event-stream"})
 def rpc(method,**params):
+    # Diagnostic downloads are not viewing activity.
+    if method=="tools/call" and params.get("name") in ("read_bilibili_media","analyze_bilibili","watch_next"):
+        params.setdefault("arguments",{}).setdefault("sync_bili",False)
     r=c.post("/mcp",json=dict(jsonrpc="2.0",id=1,method=method,params=params))
     assert r.status_code==200,r.status_code
     return r.json()["result"]
@@ -105,7 +108,7 @@ if "--accounts" in sys.argv:
     data=clip(start=7501,seconds=4,fps=1)
     assert data["audio_range"]==[7501,7505] and len(data["frame_times"])==4
     progress,_=account_call("viewing_progress",account="assistant",bv=bv)
-    assert progress["local_only"] and progress["items"][0]["position"]==7505
+    assert progress["items"][0]["position"]==7505 and not data.get("history_sync")
     tail=clip(start=duration-3,seconds=8,fps=1)
     assert tail["clamped_to_end"] and tail["range"][1]==duration and len(tail["frame_times"])==3
     print("dual login, home, dynamic image, long DASH, tail, local position PASS",default,flush=True)

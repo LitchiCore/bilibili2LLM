@@ -1,6 +1,6 @@
 """OAuthLib public clients with pinned, client-specific callbacks and grants."""
 import os, re, secrets
-import inbox
+import inbox, history_sync
 from grants import DB, get, put
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -124,6 +124,7 @@ async def authorize(r):
     {"<p>也可读取各已配置账号的推荐、关注动态、个人列表、观察笔记和本地进度。</p>" if cid==CLIENT else "<p>仅限 Gemini CLI 的指定视频读取和站内搜索。授权码将返回本机端口 18766。</p>"}
     {"<p>还允许增改笔记、建索引、删除记录、维护稍后再看/关系标记，并允许独立助手账号直接发评论、回复、弹幕和动态，点赞、关注、投币（消耗硬币）、收藏、管理收藏夹、稍后再看和草稿，以及私信给绑定的账号持有人。无需逐条审核。主账号在 B 站保持只读。</p>" if WRITE in p.get("scope","").split() else ""}
     {f"<p>可按需读取{boxes}的消息通知和所有单聊记录，包括收到及发出的私信。查询不会发送私信。</p>" if boxes and cid==CLIENT and WRITE in p.get("scope","").split() else ""}
+    {"<p>助手账号会把已交付原声片段的结束位置及确认播放的 MP4 位置保存到 B 站观看历史。不发送播放时长。</p>" if history_sync.enabled() and cid==CLIENT and WRITE in p.get("scope","").split() else ""}
     <form method=post action=/consent><input type=hidden name=csrf value="{nonce}">
     <label>账号 <input name=user autocomplete=username required></label><p><label>密码 <input type=password name=password autocomplete=current-password required></label></p>
     <button style="font:inherit;padding:8px 18px">登录并授权</button></form><p>取消请关闭本页。</p></main></html>""")

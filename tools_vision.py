@@ -1,5 +1,5 @@
 """MCP operations for independent retrieval, search and owner-controlled writes."""
-import profiles, inbox
+import profiles, inbox, history_sync
 import json,base64,math,httpx,timeline
 from typing import Literal,Annotated
 from pydantic import Field
@@ -262,15 +262,21 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
 
     @mcp.tool(**readonly)
     async def viewing_progress(bv:BV|None=None,page:Part=1):
-        """Recent local viewing positions and thoughts (no Bilibili heartbeat)."""
+        """Local resume points and assistant sync status. verified means Bilibili history readback matched. target -1 means finished."""
         return lib.dump(lib.progress(lib.key(bv,page) if bv else ""))
 
-    @mcp.tool(**write)
-    async def report_progress(bv:BV,position:Time,page:Part=1,thought:Annotated[str,Field(max_length=400)]=""):
-        """Save local resume position and optional thought (no Bilibili heartbeat)."""
+    @mcp.tool(**write_social)
+    async def report_progress(bv:BV,position:Time,page:Part=1,thought:Annotated[str,Field(max_length=400)]="",
+                              receipt:Annotated[str,Field(pattern=r"^(?:[a-f0-9]{32})?$")]=""):
+        """Save a local position and thought. Only pass receipt after actually playing a delivered MP4, to sync the confirmed position on assistant."""
         if error:=denied():return error
         v=lib.key(bv,page)
-        with lib.db:lib.set_progress(v,position,"manual",thought)
+        with lib.db:
+            if receipt:
+                if profiles.active.get()!="assistant" or not history_sync.enabled():raise ValueError("仅助手可确认播放")
+                if error:=denied(social=True):return error
+                history_sync.confirm_clip(lib.db,v,position,receipt)
+            lib.set_progress(v,position,"manual",thought)
         return lib.dump(lib.progress(v))
 
     @mcp.tool(**write_social)

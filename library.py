@@ -2,7 +2,7 @@
 import os, sqlite3, json, time, re, base64, secrets
 from media import srt_rows
 
-import profiles
+import profiles, history_sync
 SCHEMA="""
 PRAGMA journal_mode=WAL;
 PRAGMA secure_delete=ON;
@@ -48,7 +48,7 @@ class Library:
             file="library.sqlite" if name=="owner" else "library-assistant.sqlite"
             conn=sqlite3.connect(os.path.join(os.environ["STATE_DIRECTORY"],file))
             conn.row_factory=sqlite3.Row
-            conn.executescript(SCHEMA)
+            conn.executescript(SCHEMA + history_sync.SCHEMA)
             cols={r[1] for r in conn.execute("PRAGMA table_info(video_shelf)")}
             if "tags" not in cols:
                 conn.execute("ALTER TABLE video_shelf ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
@@ -66,7 +66,11 @@ db=Library()
 def progress(v=""):
     rows=db.execute("""SELECT p.*,d.title,d.duration FROM progress p JOIN videos d ON p.v=d.v
       WHERE (?='' OR p.v=?) ORDER BY p.updated DESC,p.rowid DESC LIMIT 12""",(v,v))
-    return dict(account=profiles.active.get(),local_only=True,items=[dict(row) for row in rows])
+    items=[dict(row) for row in rows]
+    active=history_sync.enabled() and profiles.active.get()=="assistant"
+    if active:
+        for item in items:item["sync"]=history_sync.status(db,item["v"])
+    return dict(account=profiles.active.get(),local_only=not active,sync_enabled=active,items=items)
 
 def has_video(v):
     return db.execute("SELECT 1 FROM videos WHERE v=?",(v,)).fetchone() is not None
@@ -340,7 +344,7 @@ def record(d,job,*,resume=True,scope=None):
                 if scope.startswith("c_"):d["continuation"]["cursor"]=scope
         if mode not in ("metadata","replies","audience"):
             add(v,"interval","tool",start,min(end,d.get("subtitle_next_start") or end) if mode=="info" else end,mode,detail)
-        # Analysis positions are local bookmarks, never Bilibili playback heartbeats.
+        # Local evidence only. Foreground delivery is checked separately after MCP response delivery.
         if mode=="media" and d.get("audio_range"):
             set_progress(v,min(d["duration"],d["audio_range"][1]),"audio_end")
         elif d.get("audio_range") and resume:

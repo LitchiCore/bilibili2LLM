@@ -4,6 +4,8 @@
 
 timeline  画面对台词、续看、查缺口 → video_timeline / watch_next / video_coverage
 
+progress  断点续看、同步状态、B 站历史回读 → viewing_progress / watch_next / my_bilibili
+
 inbox  未读、回复与@、赞、最近粉丝、社区中心、单聊、关注动态 → bilibili_inbox / bilibili_feed
 
 accounts  首页拼图(#N)、稍后再看/关系标记、私信分享与助手互动 → bilibili_home / video_shelf / bilibili_interact / interaction_drafts
@@ -47,6 +49,16 @@ frames[].subtitles 只列该帧时刻生效的字幕，最多 4 条，保留来�
 watch_next(seconds=30) 延续本聊天的视觉分析，不控制播放器。若上次 continuation 有 cursor，原样传给 watch_next(cursor=...)。缺失位置时用本聊天的 bv、page、start，勿借用其他聊天。回看会移动位置，finished=true 停止。字幕另按 subtitle_next_start 翻页。
 
 video_coverage(bv=...,step=30) 每页 24 格，按需查看章节、候选切镜、取样数、最大空档和 no_recorded_frame。read_bilibili_media 也记录取样点，不移动 watch_next。audio_ranges 是返回的 WAV 区间，subtitle_ranges 是已索引字幕条目，mp4_ranges 是资源交付区间。历史记录可能不全，局部截图也计数。按需补看空档，别把零散抽样说成看完了全片。
+
+## progress · 续看与 B 站历史同步
+
+同聊天优先用 watch_next(cursor=...)。需要继续听原声时传 preset="casual" 或 "immersive"。跨聊天先查 viewing_progress(bv=...)，用目标分 P 的 position 作 start，或用 sync.position 恢复上次同步的音画位置。read_bilibili_media 本身不移动聊天游标。
+
+启用同步且有完整授权时，助手前台读取带原声的音画或音频，成功交付后自动保存片段结束位置。预览、诊断用 sync_bili=false。仅抽帧、封面、字幕、预加载、后台索引和主账号均不触发。没有逐秒播放回调，位置不代表播放时长或整片都看过。
+
+history_sync.state=after_delivery 仅表示交付后会检查。用 viewing_progress 查 sync.state，queued/sending 等待，verified 已回读，ahead 为平台进度更靠前，failed/unverified 查 recent_failures 和 my_bilibili(kind="history")，不要反复重发。target=-1 表示到达片尾。
+
+report_progress 默认只记本地位置和感想。只有客户端确实播放 MP4 后，才用该片段的 history_sync.receipt 与实际停止秒数确认。不能播放时勿确认。
 
 ## inbox · 消息中心、单聊与关注动态
 
