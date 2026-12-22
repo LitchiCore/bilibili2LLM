@@ -23,6 +23,7 @@ def data(*items, cursor=None):
 class TestWake(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, B2L_WAKE_HOURLY_LIMIT="12", B2L_WAKE_DAILY_LIMIT="60"))
+        os.environ.pop("B2L_WAKE_COOLDOWN_SECONDS", None)
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.send = Mock()
@@ -37,11 +38,22 @@ class TestWake(unittest.TestCase):
         self.read.return_value = data(msg(10), msg(9))
         self.assertEqual(self.step(60), "signalled")
         self.read.return_value = data(msg(11))
-        self.assertEqual(self.step(120), "waiting")
-        self.assertEqual(self.step(180), "signalled")
-        self.assertEqual(self.step(400), "quiet")
+        self.assertEqual(self.step(119), "waiting")
+        self.assertEqual(self.step(120), "signalled")
+        self.assertEqual(self.step(180), "quiet")
         self.assertEqual(self.send.call_count, 2)
         self.assertNotIn("PRIVATE", " ".join(self.db.iterdump()))
+
+    def test_configured_cooldown(self):
+        self.read.return_value = data(msg(9))
+        self.assertEqual(self.step(60), "signalled")
+        self.read.return_value = data(msg(10))
+        with patch.dict(os.environ, B2L_WAKE_COOLDOWN_SECONDS="90"):
+            self.assertEqual(self.step(149), "waiting")
+            self.assertEqual(self.step(150), "signalled")
+        with patch.dict(os.environ, B2L_WAKE_COOLDOWN_SECONDS="-1"), self.assertRaises(ValueError):
+            self.step(300)
+        self.assertEqual(self.send.call_count, 2)
 
     def test_outbound_or_recalled(self):
         self.read.return_value = data(msg(11, "out"), msg(10, kind="unavailable"),
@@ -213,7 +225,7 @@ class TestWake(unittest.TestCase):
                     w.main()
                 run.assert_not_called()
             for dt, items in [(0, [msg(8)]), (60, [msg(11, "out"), msg(10), msg(9)]),
-                              (120, []), (180, [msg(11, "out"), msg(10)])]:
+                              (119, []), (120, [msg(11, "out"), msg(10)])]:
                 run.return_value = Mock(returncode=0, stdout=json.dumps(data(*items)))
                 with patch.object(w.time, "time", return_value=10000 + dt):
                     w.main()

@@ -45,6 +45,7 @@ sudoedit /etc/vision/wake.env /etc/vision/wake.smtp
 | B2L_WAKE_FROM | 专用发件地址 |
 | B2L_WAKE_TO | 连接到目标 ChatGPT 的收件地址 |
 | B2L_WAKE_USER | 可选登录名，默认使用发件地址 |
+| B2L_WAKE_COOLDOWN_SECONDS | 成功发信后的冷却秒数，默认 60，填 1 至 6 位正整数 |
 | B2L_WAKE_HOURLY_LIMIT | 滚动 1 小时内的最大发送尝试次数，默认 12 |
 | B2L_WAKE_DAILY_LIMIT | 滚动 24 小时内的最大发送尝试次数，默认 60 |
 
@@ -71,7 +72,7 @@ sudoedit /etc/vision/wake.env /etc/vision/wake.smtp
 
 ## 运行和停用
 
-- 定时器启动约 10 秒后检查，之后按上轮结束加 60 秒调度。发信冷却期 120 秒，冷却期内跳过读取，新消息在之后的轮次合并。忽略助手发出的消息、通知和已撤回消息。
+- 定时器启动约 10 秒后检查，之后按上轮结束加 60 秒调度。发信冷却期默认 60 秒，冷却期内跳过读取，新消息在之后的轮次合并。忽略助手发出的消息、通知和已撤回消息。
 - 每轮最多检查 6 页，每页 20 条。无法定位、会话失效或读信失败时不推进消息序号。读取和发送异常按 120 秒起指数退避，最长 3600 秒。缺少账号绑定等启动错误需修正配置。
 - 本地 `/var/lib/b2l-wakeup/state.sqlite` 只记录账号对、扫描序号、发送时间、重试状态和限额时间戳。相同入站序号的重试使用相同事件编号。发信超时、接受后进程中断等情况仍可能重复投递，收件端需去重。成功发送不证明 ChatGPT 已处理。
 - 用 `sudo systemctl disable --now b2l-wakeup.timer` 停止调度，再用 `sudo systemctl stop b2l-wakeup.service` 停止正在运行的单次任务。把 `B2L_WAKE_ENABLED` 改回 0。保留本地状态，已另行设置的 Gmail 任务也需单独停用。

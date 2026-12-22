@@ -120,6 +120,13 @@ def limits():
     return value("B2L_WAKE_HOURLY_LIMIT", 12), value("B2L_WAKE_DAILY_LIMIT", 60)
 
 
+def cooldown_seconds():
+    raw = os.environ.get("B2L_WAKE_COOLDOWN_SECONDS", "60")
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", raw):
+        raise ValueError("invalid mail cooldown")
+    return int(raw)
+
+
 def reserve_attempt(db, now, hourly, daily):
     """Count SMTP attempts across the service, including retries with uncertain delivery."""
     with db:
@@ -143,12 +150,13 @@ def tick(db, pair, now=None, read=page, send=signal):
     row = db.execute("SELECT seq,sent,failures,retry FROM state WHERE pair=?", (key,)).fetchone()
     seq, sent, failures, retry = row or (None, 0, 0, 0)
     hourly, daily = limits()
+    cooldown = cooldown_seconds()
 
     def clock():
         return int(time.time()) if now is None else now
 
     started = clock()
-    if started < retry or (sent and started < sent + 120):
+    if started < retry or (sent and started < sent + cooldown):
         return "waiting"
 
     def save(value, timestamp, errors, due):
@@ -186,6 +194,7 @@ def main():
     pair = identity()
     if args.check:
         limits()
+        cooldown_seconds()
         scan(pair[1], None, page)
         print("assistant thread OK")
         return
