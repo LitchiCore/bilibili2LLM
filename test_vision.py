@@ -197,6 +197,21 @@ class VisionTest(unittest.TestCase):
         self.assertEqual(sheet.getpixel((612,172)),(0,0,255))
     def test_spread(self):
         self.assertEqual(sorted(observation.spread_order(list(range(91)))),list(range(91)))
+        crowded=[(1,str(i)) for i in range(500)]+[(20,"a"),(60,"b"),(95,"c")]
+        ordered=observation.spread_order(crowded)
+        self.assertEqual(sorted(ordered),sorted(crowded))
+        self.assertEqual({t for t,_ in ordered[:7]},{1,20,60,95})
+
+    def test_activity_peaks(self):
+        def preview(*args):return bytes(2304*120)
+        times,stats=observation.adaptive(None,None,preview,0,10,8,activity=[5,5.1,5.2,5.3])
+        self.assertEqual(len(set(times)),8)
+        self.assertTrue(all(0<=x<10 for x in times))
+        self.assertGreater(stats["extra_peak_frames"],0)
+        self.assertEqual(stats["danmaku_bursts"],1)
+        self.assertGreaterEqual(len([t for t in times if 5<=t<5.5]),2)
+        self.assertEqual(times,sorted(times))
+
     def test_page(self):
         rows=[(i,i+1,"speech") for i in range(8)]
         text,nxt=media.subtitle_page(rows,0,8,100)

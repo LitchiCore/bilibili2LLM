@@ -103,6 +103,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
                          frames:Annotated[int,Field(ge=1,le=96)]|None=None,layout:Literal["auto","single","2x2","4x4","mixed"]="auto",
                          fps:Annotated[float,Field(ge=0,le=30)]=0,width:Literal[320,480,720,960]=480,
                          subtitles:Literal["auto","platform","local","ocr","none"]="auto",danmaku:bool=True,
+                         playback:Literal["auto","review","rewatch"]="auto",
                          cursor:Annotated[str,Field(pattern=r"^c_[a-f0-9]{24}$")]|None=None,
                          preset:presets.Preset|None=None):
         """Continue this chat's viewing position with resume context and spread danmaku. Optional preset sets defaults. Pass previous continuation.cursor; stop at finished=true."""
@@ -120,7 +121,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
             community="danmaku" if params["danmaku"] else "none",
             danmaku_order="spread",danmaku_limit=params.get("danmaku_limit",20),
             include_audio=bool(params.get("include_audio",False)),
-            preset=params.get("preset"))
+            preset=params.get("preset"),playback=playback)
         return await analyze(job,scope=scope,resume_ctx=resume_ctx)
 
     @mcp.tool(**readonly)

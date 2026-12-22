@@ -63,6 +63,10 @@ ChatGPT 网页端首选 `media="av"`。2026-12-15 使用 GPT-6.3 Astra 实测，
 
 `read_bilibili_media(video="BV18sGgzFEz1", start=10, seconds=6, fps=2)` 返回 12 张带原片时间的 JPEG 和一段 24 kHz 单声道 PCM WAV。只听声音可选 `media="audio"`，只看画面可选 `frames`。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。时间区间左闭右开，画面时间为请求采样点，实际音轨范围见 `audio_range`。请提供视频链接或 BV 号。直接传带时间码的链接时显式 start 优先。
 
+回看细节用 playback="review"，保留观察证据，不移动本地书签和聊天游标，不上报、不预取。默认 auto 的自动书签只前进。明确二刷时用 playback="rewatch" 并指定 start，允许助手从已完成状态再次同步新位置。普通回看不能重置已完成记录。
+
+read_bilibili_media 可加 danmaku=true、danmaku_limit=15，按实际返回的半开区间附带分散弹幕。immersive 默认开启，显式 false 关闭。adaptive 在原有帧数内最多留四分之一给运动、切镜、声音等变化和可见弹幕爆发。弹幕可能延迟，观众反应需回看核实。
+
 需要一整段声音时用 `sampling="adaptive", seconds=30, max_frames=16`。av 和 frames 支持自适应选帧，忽略 fps，分时段考虑镜头、运动、可用的字幕起点、画面下部变化和可用音频的能量变化。av 原声保持连续，每页最长 30 秒。检查实际返回的 audio_range 和 frame_times。video_coverage 按原片秒数去重，分别给出画面采样、WAV 交付、已入库字幕和 MP4 资源区间。读取媒体不会推进 watch_next，也无法补记旧版本未保存的调用。
 
 搜索的 page 从 1 开始，位置为 `(page-1)*limit`。续页建议直接传 `offset=上次的 next_offset`，可更换 limit，最多取前 400 个排名位置。上游每 20 条缓存 5 分钟，跨页排名可能随时间变化。视频标识参数支持纯 BV 号别名 video 或 bv，带 start 的区间可选 end 或 seconds。每对参数只传一个。

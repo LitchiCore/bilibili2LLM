@@ -197,6 +197,7 @@ class MediaTest(unittest.TestCase):
             for args in (("history","owner"),("readonly","assistant")):
                 self.assertFalse(invoke(*args).get("isError"))
             self.assertFalse(invoke("history","assistant",sync_bili=False).get("isError"))
+            self.assertFalse(invoke("history","assistant",playback="review").get("isError"))
             delivered.assert_not_called()
             result=invoke("history","assistant")
             self.assertFalse(result.get("isError"),result)
@@ -219,7 +220,22 @@ class MediaTest(unittest.TestCase):
             with patch.object(media,"cache_dir",return_value=root),patch.object(media,"cached_json",return_value=info):
                 return media.process(job|dict(media=mode),root)
         av=process("av")
+        with patch.object(media,"cache_dir",return_value=root),patch.object(media,"fetch",side_effect=AssertionError):
+            warm=job|dict(media="av",cache_only=True)
+            with self.assertRaisesRegex(media.Problem,"cache_miss"):media.process(warm,root)
+            (root/"meta-v4.json").write_text(json.dumps(info))
+            warmed=media.process(warm,root)
+            self.assertEqual(warmed["frame_times"],av["frame_times"])
+            self.assertEqual(warmed["stats"]["download_payload_bytes"],0)
+            with self.assertRaisesRegex(media.Problem,"cache_miss"):
+                media.process(warm|dict(video="https://b23.tv/abc"),root)
         self.assertEqual(av["range"],[.5,2.1])
+        info["subtitles"]={"danmaku":[{"url":"https://comment.bilibili.com/123.xml"}]}
+        (root/"danmaku").write_bytes(b'<i><d p="0.7">here</d><d p="2.1">later</d></i>')
+        job.update(community="danmaku")
+        self.assertEqual(process("av")["danmaku"]["sample"],[(.7,"here")])
+        job.update(community="none")
+        self.assertNotIn("danmaku",process("av"))
         self.assertEqual(av["next_start"],2.1)
         self.assertEqual(av["frame_times"],[round(.5+n/10,1) for n in range(16)])
         with wave.open(io.BytesIO(base64.b64decode(av["wav"]))) as wav:
@@ -255,7 +271,7 @@ class MediaTest(unittest.TestCase):
         adaptive=process("av")
         self.assertEqual(adaptive["audio_range"],[.5,2.5])
         self.assertEqual(len(adaptive["frame_times"]),3)
-        self.assertIn(1.4,adaptive["frame_times"])
+        self.assertTrue(any(1.22<=t<1.22+1/12 for t in adaptive["frame_times"]))
         self.assertEqual(adaptive["adaptive"]["caption_boundaries"],1)
         self.assertNotIn("subtitle",adaptive)
         job.update(start=2.4,seconds=1,fps=2,sampling="uniform")

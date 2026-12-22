@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS sync_log(
  target INTEGER, error TEXT, updated INTEGER);
 CREATE TABLE IF NOT EXISTS clip_receipt(
  token TEXT PRIMARY KEY, v TEXT REFERENCES videos(v) ON DELETE CASCADE,
- start REAL, end REAL, expires INTEGER);
+ start REAL, end REAL, expires INTEGER, rewatch INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -36,6 +36,8 @@ def eligible(name, account, scope, opt_in):
 
 
 def candidate(data, job, wav, mp4):
+    if job.get("playback") == "review":
+        return None
     if data.get("account") != "assistant" or job.get("gemini") or data.get("index_error"):
         return None
     if job.get("mode") not in ("adaptive", "sample", "keyframes", "media"):
@@ -55,7 +57,7 @@ def candidate(data, job, wav, mp4):
     if kind == "audio" and data["range"][1] >= data["duration"] and data["duration"] - end <= .05:
         # Only tolerate encoder rounding for clips that actually requested the tail.
         end = data["duration"]
-    return dict(v=f"{data['bvid']}:{data['page']}", start=start, end=end, kind=kind)
+    return dict(v=f"{data['bvid']}:{data['page']}", start=start, end=end, kind=kind, rewatch=job.get("playback") == "rewatch")
 
 
 def delivered(db, item):
@@ -65,24 +67,24 @@ def delivered(db, item):
     with db:
         if item["kind"] == "mp4":
             db.execute("DELETE FROM clip_receipt WHERE expires<=unixepoch()")
-            db.execute("INSERT INTO clip_receipt VALUES(?,?,?,?,unixepoch()+1800)",
-                       (item["token"], item["v"], item["start"], item["end"]))
+            db.execute("INSERT INTO clip_receipt VALUES(?,?,?,?,unixepoch()+1800,?)",
+                       (item["token"], item["v"], item["start"], item["end"], item.get("rewatch", False)))
         else:
-            queue(db, item["v"], item["end"])
+            queue(db, item["v"], item["end"], rewatch=item.get("rewatch", False))
 
 
 def confirm_clip(db, v, position, receipt):
     row = db.execute("DELETE FROM clip_receipt WHERE token=? AND v=? AND expires>unixepoch() "
-                     "AND start<? AND end>=? RETURNING v", (receipt, v, position, position)).fetchone()
+                     "AND start<? AND end>=? RETURNING rewatch", (receipt, v, position, position)).fetchone()
     if not row:
         raise ValueError("片段凭据无效、已过期或位置不在收到的 MP4 内。")
-    queue(db, v, position)
+    queue(db, v, position, rewatch=bool(row[0]))
 
 
 wake = asyncio.Event()
 
 
-def queue(db, v, position):
+def queue(db, v, position, *, rewatch=False):
     if not enabled() or profiles.active.get() != "assistant":
         raise ValueError("仅已启用同步的助手账号可上报")
     row = db.execute("SELECT duration FROM videos WHERE v=?", (v,)).fetchone()
@@ -92,11 +94,16 @@ def queue(db, v, position):
     target = -1 if finished else math.floor(position)
     if target == 0:
         return
-    changed = db.execute("""INSERT INTO progress_sync VALUES(?,?,?,'queued',NULL,NULL,unixepoch())
+    # Only an intentional new viewing may replace a completed remote bookmark.
+    state = "rewatch_queued" if rewatch and not finished else "queued"
+    changed = db.execute("""INSERT INTO progress_sync VALUES(?,?,?,?,NULL,NULL,unixepoch())
         ON CONFLICT(v) DO UPDATE SET position=excluded.position,target=excluded.target,
-        state='queued',error=NULL,updated=unixepoch()
-        WHERE progress_sync.target!=-1 AND (excluded.target=-1 OR excluded.target>progress_sync.target)""",
-        (v, position, target)).rowcount
+        state=CASE WHEN progress_sync.state='rewatch_queued' AND excluded.target>0
+                   THEN 'rewatch_queued' ELSE excluded.state END,error=NULL,updated=unixepoch()
+        WHERE (progress_sync.target!=-1 AND (excluded.target=-1 OR excluded.target>progress_sync.target))
+           OR (excluded.state='rewatch_queued' AND
+               (progress_sync.target=-1 OR (progress_sync.remote=-1 AND progress_sync.state='ahead')))""",
+        (v, position, target, state)).rowcount
     if changed:
         wake.set()
 
@@ -130,7 +137,7 @@ async def run(fetch):
     try:
         while True:
             wake.clear()
-            row = db.execute("""SELECT * FROM progress_sync WHERE state IN ('queued','sending')
+            row = db.execute("""SELECT * FROM progress_sync WHERE state IN ('queued','rewatch_queued','sending')
                               ORDER BY updated,rowid LIMIT 1""").fetchone()
             if not row:
                 await wake.wait()
@@ -141,7 +148,8 @@ async def run(fetch):
                 db.execute("UPDATE progress_sync SET state='sending' WHERE v=?", (v,))
             try:
                 result = await fetch(dict(mode="my_bili", kind="sync_progress", bv=bv, page=int(part),
-                                          target=target, check_only=row["state"] == "sending"))
+                                          target=target, check_only=row["state"] == "sending",
+                                          rewatch=row["state"] == "rewatch_queued"))
                 data = result.json()
                 if result.status_code != 200 or data.get("state") not in ("verified", "ahead", "unverified", "failed"):
                     settle(db, v, target, "failed", error=data.get("error") or "worker_error")
@@ -183,6 +191,8 @@ def publish(client, creds, job, get_json):
     def match(value):
         if value == target:
             return dict(state="verified", remote=value)
+        if value == -1 and job.get("rewatch") and target > 0:
+            return None
         if value == -1 or (target != -1 and value is not None and value > target):
             return dict(state="ahead", remote=value)
 

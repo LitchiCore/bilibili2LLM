@@ -49,6 +49,8 @@ class Library:
             conn=sqlite3.connect(os.path.join(os.environ["STATE_DIRECTORY"],file))
             conn.row_factory=sqlite3.Row
             conn.executescript(SCHEMA + history_sync.SCHEMA)
+            if "rewatch" not in {r[1] for r in conn.execute("PRAGMA table_info(clip_receipt)")}:
+                conn.execute("ALTER TABLE clip_receipt ADD COLUMN rewatch INTEGER NOT NULL DEFAULT 0")
             cols={r[1] for r in conn.execute("PRAGMA table_info(video_shelf)")}
             if "tags" not in cols:
                 conn.execute("ALTER TABLE video_shelf ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
@@ -292,13 +294,14 @@ def resolve_home_index(index,batch_id=None):
     if not bv:raise ValueError(f"编号 #{index} 缺少 BV 号。")
     return dict(bvid=bv,title=item.get("title",""),batch_id=batch["id"],index=int(index))
 
-def set_progress(v,position,source,thought=""):
+def set_progress(v,position,source,thought="",*,rewatch=False):
     row=db.execute("SELECT duration FROM videos WHERE v=?",(v,)).fetchone()
     if not row or not 0<=position<=row["duration"]:raise ValueError("需先读取该视频，位置不可超出片长")
     db.execute("""INSERT INTO progress VALUES(?,?,?,?,?) ON CONFLICT(v) DO UPDATE SET
         position=excluded.position,source=excluded.source,updated=excluded.updated,
-        thought=CASE WHEN excluded.source='manual' THEN excluded.thought ELSE progress.thought END""",
-        (v,position,source,int(time.time()),thought))
+        thought=CASE WHEN excluded.source='manual' THEN excluded.thought ELSE progress.thought END
+        WHERE excluded.source='manual' OR ? OR excluded.position>progress.position""",
+        (v,position,source,int(time.time()),thought,rewatch))
 
 def key(bv,page):
     if not re.fullmatch(r"BV[A-Za-z0-9]{10}",bv) or not 1<=page<=1000:raise ValueError("需要 BV 号和有效分 P")
@@ -322,6 +325,8 @@ def record(d,job,*,resume=True,scope=None):
             meta=coalesce(excluded.meta,videos.meta)""",
             (v,d["title"],d["duration"],d.get("uploader"),int(time.time()),dump(d["metadata"]) if d.get("metadata") else None))
         mode=job["mode"]
+        review=job.get("playback")=="review"
+        rewatch=job.get("playback")=="rewatch"
         detail=d.get("sampling",job.get("region"))
         if mode=="media":
             detail=dict(media=d["media"],region=job.get("region"),times_seconds=[t for t,_ in d["frames"]])
@@ -334,25 +339,26 @@ def record(d,job,*,resume=True,scope=None):
                 detail=dict(detail)
             if d.get("audio_range") and isinstance(detail,dict):
                 detail["audio_range"]=d["audio_range"]
-            if resume:
+            if resume and not review:
                 scope=scope or "c_"+secrets.token_hex(12)
-                db.execute("INSERT OR REPLACE INTO chat_resume VALUES(?,?,?)",(scope,v,end))
+                previous=db.execute("SELECT pos FROM chat_resume WHERE scope=? AND v=?",(scope,v)).fetchone()
+                cursor_end=min(d["duration"],max(end,previous["pos"])) if previous and not rewatch else end
+                db.execute("INSERT OR REPLACE INTO chat_resume VALUES(?,?,?)",(scope,v,cursor_end))
                 db.execute("DELETE FROM chat_resume WHERE rowid IN (SELECT rowid FROM chat_resume ORDER BY rowid DESC LIMIT -1 OFFSET 2048)")
-                done=end>=d["duration"]-1e-6
-                d["continuation"]=dict(bv=d["bvid"],page=d["page"],start=None if done else end,finished=done)
+                done=cursor_end>=d["duration"]-1e-6
+                d["continuation"]=dict(bv=d["bvid"],page=d["page"],start=None if done else cursor_end,finished=done)
                 d["continuation"]["scope"]="chat" if scope.startswith("h_") else "cursor"
                 if scope.startswith("c_"):d["continuation"]["cursor"]=scope
         if mode not in ("metadata","replies","audience"):
             add(v,"interval","tool",start,min(end,d.get("subtitle_next_start") or end) if mode=="info" else end,mode,detail)
         # Local evidence only. Foreground delivery is checked separately after MCP response delivery.
-        if mode=="media" and d.get("audio_range"):
-            set_progress(v,min(d["duration"],d["audio_range"][1]),"audio_end")
-        elif d.get("audio_range") and resume:
-            set_progress(v,min(d["duration"],d["audio_range"][1]),"audio_end")
-        elif (resume or mode=="media") and d["frames"]:
-            set_progress(v,max(t for t,_ in d["frames"]),"sample_point")
-        elif resume and d.get("sampling",{}).get("times_seconds"):
-            set_progress(v,max(d["sampling"]["times_seconds"]),"sample_point")
+        if not review and (resume or mode=="media"):
+            if d.get("audio_range"):
+                set_progress(v,min(d["duration"],d["audio_range"][1]),"audio_end",rewatch=rewatch)
+            elif d["frames"]:
+                set_progress(v,max(t for t,_ in d["frames"]),"sample_point",rewatch=rewatch)
+            elif resume and d.get("sampling",{}).get("times_seconds"):
+                set_progress(v,max(d["sampling"]["times_seconds"]),"sample_point",rewatch=rewatch)
         stored=d["frames"] or d.get("representatives",[])
         for t,img in stored:
             add(v,"frame","video",t,t,"",job.get("region"),dump([t,job.get("region")]),base64.b64decode(img))

@@ -71,8 +71,8 @@ pythonw login.pyw my-ssh-alias assistant
 
 - 前台音频或音画的成功响应发出后，按 WAV 实际长度保存片段终点。使用 [B 站历史进度接口](https://github.com/felix-huzongkai/bilibili-API-collect-fork/blob/master/docs/video/report.md) 传 aid、对应分 P 的 cid、整数秒 progress 和 CSRF，片尾为 -1。无逐秒播放遥测，不发送心跳、累计时长或播放量请求。片段交付不能证明客户端解码、逐秒播放或模型理解。预览和测试传 `sync_bili=false`，自带 check.py 默认这样做。
 - 仅抽帧、元数据、封面、后台任务和本地手动书签不上报。原始 MP4 交付后返回一次性 receipt，有效期 30 分钟。播放端实际观看后可用 `report_progress` 确认该分 P、该片段内的停止位置。没有确认就不写入。不会批量补传已有书签。
-- API 进程在助手观察库保留每个 BV 和分 P 的最新同步目标，单个后台任务按顺序交给媒体进程，由后者验证账号并访问 B 站。相同或更早的秒数不重复发送，已完成的分 P 不倒退。服务重启会继续未发送项，发送结果不明时只回读。停用期间队列保留。外部客户端更改历史或清空记录不会重置本地去重状态。
-- 用 `viewing_progress` 查询本地 position 与独立的 sync。前台返回 after_delivery 只代表交付后检查。queued/sending 为待处理，verified 为平台近期历史中的 BV、分 P、cid 和位置一致，ahead 表示平台进度更靠前。failed/unverified 检查 sync.recent_failures、登录状态和 `my_bilibili(kind="history")`。历史回读只检查最新 30 项，平台延迟可导致未确认。保留最近 200 条失败摘要，每条视频展示最近 3 条，服务日志不写凭据或私信。
+- API 进程在助手观察库保留每个 BV 和分 P 的最新同步目标，单个后台任务按顺序交给媒体进程，由后者验证账号并访问 B 站。默认相同或更早的秒数不重复发送。回看细节用 playback="review"，保留观察证据，不移动本地书签和聊天游标，不上报、不预取。默认 auto 的自动书签只前进。明确二刷时用 playback="rewatch" 并指定 start，允许助手从已完成状态再次同步新位置。普通回看不能重置已完成记录。服务重启会继续未发送项，发送结果不明时只回读。停用期间队列保留。外部客户端更改历史或清空记录不会重置本地去重状态。
+- 用 `viewing_progress` 查询本地 position 与独立的 sync。前台返回 after_delivery 只代表交付后检查。queued/rewatch_queued/sending 为待处理，verified 为平台近期历史中的 BV、分 P、cid 和位置一致，ahead 表示平台进度更靠前。failed/unverified 检查 sync.recent_failures、登录状态和 `my_bilibili(kind="history")`。历史回读只检查最新 30 项，平台延迟可导致未确认。保留最近 200 条失败摘要，每条视频展示最近 3 条，服务日志不写凭据或私信。
 
 <a id="native-card"></a>
 
@@ -107,7 +107,7 @@ B2L_AUTO_DM_OWNER=1
 B2L_DIRECT_LIGHT_ACTIONS=1
 ```
 
-每次投币 1 枚，按最近 24 小时统计，发送中及结果未知也占预算。预取默认关闭，可在 `/etc/vision/features.env` 设置 `B2L_PREFETCH=1` 并重启 API。首页拼图建议安装 Noto Sans CJK，保留最近 20 批快照。
+每次投币 1 枚，按最近 24 小时统计，发送中及结果未知也占预算。预取默认关闭，可在 `/etc/vision/features.env` 设置 `B2L_PREFETCH=local` 仅复用本地缓存，或 `B2L_PREFETCH=1` 同时启用长视频网络预取，重启 API 后生效。20 分钟内的短视频按相同参数在本地准备下一段 av/audio，仅复用现有源文件，忙时跳过，4 秒超时。长视频使用 DASH 分段预取。两者均不更新书签、覆盖记录、聊天游标或远端历史。首页拼图建议安装 Noto Sans CJK，保留最近 20 批快照。
 
 ## 授权和边界
 

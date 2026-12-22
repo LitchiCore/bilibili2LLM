@@ -228,7 +228,7 @@ def danmaku_hotspots(items,duration,limit=5):
     return [dict(t=b,end=min(round(float(duration),1),b+bin_size),count=cnt,sample=texts)
             for cnt,b,texts in ranked]
 
-def audience(job,out,folder,fetch,hits,cid):
+def audience(job,out,folder,fetch,hits,cid,*,activity=None):
     """Return viewer content without account details or authentication metadata."""
     want=job.get("community","none")
     if want=="none": return
@@ -255,6 +255,7 @@ def audience(job,out,folder,fetch,hits,cid):
                 spots=danmaku_hotspots(all_items,out["duration"])
                 if spots: out["danmaku_hotspots"]=spots
             items=[i for i in all_items if start<=i[0]<stop]
+            if activity is not None:activity.extend(i[0] for i in items)
             dm_limit=int(job.get("auto_danmaku_limit",15))
             if items and dm_limit>0:
                 ordered=spread_order(items)
@@ -296,6 +297,7 @@ def audience(job,out,folder,fetch,hits,cid):
                 spots=danmaku_hotspots(all_items,out["duration"])
                 if spots: out["danmaku_hotspots"]=spots
             items=[i for i in all_items if start<=i[0]<stop]
+            if activity is not None:activity.extend(i[0] for i in items)
             limit,offset=job.get("danmaku_limit",50),job.get("danmaku_offset",0)
             order=job.get("danmaku_order","spread")
             if order=="spread":
@@ -317,12 +319,20 @@ def audience(job,out,folder,fetch,hits,cid):
 
 def spread_order(items):
     from collections import deque
+    from bisect import bisect_left
+    # Split the time span, not the number of messages. Equal-time runs split by count.
+    stamps=[r[0] if isinstance(r,(tuple,list)) else r for r in items]
     spans=deque([(0,len(items))])
     result=[]
     while spans:
         lo,hi=spans.popleft()
         if lo>=hi: continue
-        mid=(lo+hi)//2
+        if stamps[lo]==stamps[hi-1]:
+            mid=(lo+hi)//2
+        else:
+            center=(stamps[lo]+stamps[hi-1])/2
+            mid=bisect_left(stamps,center,lo,hi)
+            if mid>lo and center-stamps[mid-1]<stamps[mid]-center:mid-=1
         result.append(items[mid])
         spans.extend(((lo,mid),(mid+1,hi)))
     return result
@@ -330,10 +340,10 @@ def spread_order(items):
 def rms(pcm):
     return round(10*math.log10(max(1,sum(x*x for x in pcm)/max(len(pcm),1))/32768**2),1)
 
-def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None):
+def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None,activity=()):
     """Preview low-res motion, histogram changes and RMS jumps; keep temporal coverage."""
     span=stop-start
-    rate=min(5,180/span)
+    rate=min(12,180/span)
     previews=[]
     if span<=240:
         raw=ff(video,start,"-t",str(span),"-vf",f"fps={rate},scale=64:36,format=gray",
@@ -351,6 +361,11 @@ def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None):
     if audio and audio.exists():
         try: pcm.frombytes(ff(audio,start,"-t",str(span),"-ac","1","-ar","2000","-f","s16le"))
         except Exception: pass
+    from collections import Counter
+    bucket=max(.5,span/60)
+    counts=Counter(int((t-start)/bucket) for t in activity if start<=t<stop)
+    threshold=max(3,2*sum(counts.values())*bucket/span)
+    bursts={i for i,c in counts.items() if c>=threshold}
     scores=[]
     transitions=set()
     if subtitle_times:
@@ -373,15 +388,29 @@ def adaptive(video,audio,ff,start,stop,n,*,subtitle_times=None):
                 # Lower-band change is only a visual proxy for burned-in captions.
                 band=ImageStat.Stat(diff.crop((0,24,64,36))).mean[0]/255
                 score+=.25*max(0,band-motion)+(.18 if index in transitions else 0)
+            if int((t-start)/bucket) in bursts:score+=.22
             scores.append((score,t))
         prev,hist,level=im,h,db
+    # Reserve at most one quarter of the existing frame budget for local peaks.
+    peaks=[]
+    if n>=4:
+        for score,t in sorted(scores,reverse=True):
+            if score<.18 or len(peaks)>=n//4:break
+            if all(abs(t-p)>=span/(n*2) for p in peaks):peaks.append(t)
     chosen=[]
-    for i in range(n):
-        lo=start+i*span/n
-        hi=start+(i+1)*span/n
-        candidates=[(s,t) for s,t in scores if lo<=t<hi and (not chosen or t-chosen[-1]>=span/(n*4))]
-        chosen.append(max(candidates,default=(0,(lo+hi)/2))[1])
-    signals=dict(previews=len(previews),scene=True,motion=True,audio_change=bool(pcm),speech_onset=bool(pcm))
+    base=n-len(peaks)
+    for i in range(base):
+        lo=start+i*span/base
+        hi=start+(i+1)*span/base
+        candidates=[(s,t) for s,t in scores if lo<=t<hi and (not chosen or t-chosen[-1]>=span/(n*4)-1e-9)]
+        candidates=[p for p in candidates if all(abs(p[1]-t)>=min(span/(n*3),1/rate) for t in peaks)]
+        if candidates:
+            chosen.append(max(candidates,key=lambda p:(p[0],-abs(p[1]-(lo+hi)/2)))[1])
+        else:
+            mid=(lo+hi)/2
+            chosen.append(lo+(hi-lo)*.25 if any(abs(t-mid)<1e-6 for t in peaks) else mid)
+    chosen=sorted(chosen+peaks)
+    signals=dict(previews=len(previews),extra_peak_frames=len(peaks),danmaku_bursts=len(bursts),scene=True,motion=True,audio_change=bool(pcm),speech_onset=bool(pcm))
     if subtitle_times is not None:
         signals.update(caption_boundaries=len(transitions),lower_band_change=True)
     return chosen,signals

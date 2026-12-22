@@ -39,6 +39,20 @@ class Isolated(unittest.TestCase):
         self.assertEqual(lib.progress(v)["items"][0]["position"],6)
         lib.edit(v,"forget",0,"",0,0)
 
+    def test_review_preserves_bookmark_and_chat_cursor(self):
+        d=dict(bvid=self.t["bv"],page=4,title="demo",duration=250,range=[180,200],frames=[[199,""]],audio_range=[180,200])
+        v=lib.key(d["bvid"],4)
+        lib.record(d,dict(mode="adaptive"),scope="h_test")
+        for start,intent in [(150,"auto"),(220,"review")]:
+            detail=dict(bvid=d["bvid"],page=4,title="demo",duration=250,range=[start,start+1],frames=[[start,""]])
+            lib.record(detail|dict(media="frames"),dict(mode="media",playback=intent),resume=False)
+            lib.record(detail,dict(mode="adaptive",playback=intent),scope="h_test")
+            self.assertEqual(lib.progress(v)["items"][0]["position"],200)
+            self.assertEqual(lib.db.execute("SELECT pos FROM chat_resume WHERE scope='h_test' AND v=?",(v,)).fetchone()[0],200)
+        lib.record(d|dict(range=[0,5],frames=[[2,""]],audio_range=[0,5]),dict(mode="adaptive",playback="rewatch"),scope="h_test")
+        self.assertEqual(lib.progress(v)["items"][0]["position"],5)
+        lib.edit(v,"forget",0,"",0,0)
+
     def test_memory(self):
         d=dict(bvid=self.t["bv"],page=1,title="demo",duration=8,range=[0,8],frames=[],
                ocr=[dict(text="字幕test",t=2,last_seen=4,confidence=.8)],danmaku=dict(sample=[[1,"wow"],[1,"wow"]],ids=["1","2"]))

@@ -38,7 +38,11 @@ read_bilibili_media(video="BV18sGgzFEz1",start=10,seconds=6,fps=2) 返回 12 张
 
 想完整听一段话并节约图片，可用 read_bilibili_media(video="BV18sGgzFEz1",media="av",start=60,seconds=30,sampling="adaptive",max_frames=16)。按镜头、运动、可用字幕起点、画面下部变化和声音突变选点，忽略 fps，保留至多 30 秒连续原声。画面变化无法证明字幕改变。检查 adaptive.fallback。
 
+read_bilibili_media 可加 danmaku=true、danmaku_limit=15，按实际返回的半开区间附带分散弹幕。immersive 默认开启，显式 false 关闭。adaptive 在原有帧数内最多留四分之一给运动、切镜、声音等变化和可见弹幕爆发。弹幕可能延迟，观众反应需回看核实。
+
 可解码文件时，用 media="mp4",fps=24,width=1280,seconds=4 看快速动作。每页最多 12 秒、3 MB，默认 4 FPS、最长边 480。width 为 160–1920 的偶数，等比缩小。fps 为 1–60。核对 source_fps、frame_count 和实际尺寸，重复帧不会补出细节。收到资源后先确认能解码，不能解码就用 av。
+
+验证客户端能否处理 MP4 时，可以单独调用 read_bilibili_media(video="BV1GJ411x7h7", media="mp4", start=35, seconds=4, fps=24, width=960, playback="review", sync_bili=false)。只使用这次返回的文件，交给当前客户端已有的解码工具，提取第 0、48、95 帧（从零开始），报告实际解码帧数和画面变化。无法取得文件时说明卡在资源访问还是解码。不要用返回的帧数、标题或另调图片来代替这项验证，不要把 Base64 当文本抄入上下文。
 
 ChatGPT 网页端首选 av 同时听声看图。若 MP4 只显示资源对象，改用 av。按 range 和 audio_range 核对范围。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。检查实际收到的音频和图片块，包括 content_items。只看到文字时可改用字幕、audio_features 或 analyze_bilibili，避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。
 
@@ -56,9 +60,11 @@ video_coverage(bv=...,step=30) 每页 24 格，按需查看章节、候选切镜
 
 同聊天优先用 watch_next(cursor=...)。需要继续听原声时传 preset="casual" 或 "immersive"。跨聊天先查 viewing_progress(bv=...)，用目标分 P 的 position 作 start，或用 sync.position 恢复上次同步的音画位置。read_bilibili_media 本身不移动聊天游标。
 
+回看细节用 playback="review"，保留观察证据，不移动本地书签和聊天游标，不上报、不预取。默认 auto 的自动书签只前进。明确二刷时用 playback="rewatch" 并指定 start，允许助手从已完成状态再次同步新位置。普通回看不能重置已完成记录。
+
 启用同步且有完整授权时，助手前台读取带原声的音画或音频，成功交付后自动保存片段结束位置。预览、诊断用 sync_bili=false。仅抽帧、封面、字幕、预加载、后台索引和主账号均不触发。没有逐秒播放回调，位置不代表播放时长或整片都看过。
 
-history_sync.state=after_delivery 仅表示交付后会检查。用 viewing_progress 查 sync.state，queued/sending 等待，verified 已回读，ahead 为平台进度更靠前，failed/unverified 查 recent_failures 和 my_bilibili(kind="history")，不要反复重发。target=-1 表示到达片尾。
+history_sync.state=after_delivery 仅表示交付后会检查。用 viewing_progress 查 sync.state，queued/rewatch_queued/sending 等待，verified 已回读，ahead 为平台进度更靠前，failed/unverified 查 recent_failures 和 my_bilibili(kind="history")，不要反复重发。target=-1 表示到达片尾。
 
 report_progress 默认只记本地位置和感想。只有客户端确实播放 MP4 后，才用该片段的 history_sync.receipt 与实际停止秒数确认。不能播放时勿确认。
 

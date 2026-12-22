@@ -910,12 +910,23 @@ def _process(job,folder):
     if job.get("mode")=="dynamic":
         out=dynamic_post(job,folder,hits)
         return finish()
+    warm=job.get("cache_only")
+    if warm and (job.get("mode")!="media" or job.get("media") not in ("av","audio") or
+                 job.get("gemini") or job.get("community") not in ("none","danmaku") or
+                 not re.fullmatch(r"BV[A-Za-z0-9]{10}|https://(?:www\.)?bilibili\.com/video/BV[A-Za-z0-9]{10}/?(?:\?.*)?",job["video"])):
+        raise Problem("cache_miss","跳过后台预取。")
     try:bv,p,url_t=canonical_info(job["video"])
     except (KeyError,ValueError):
         raise Problem("invalid_link","需要有效 BV 号或视频链接，动态请用 read_dynamic。") from None
     url=f"https://www.bilibili.com/video/{bv}?p={p}"
     session=profiles.path()
     folder=cache_dir(bv,p,session,folder)
+    if warm:
+        needed=["meta-v4.json","audio"]
+        if job["media"]=="av":needed.append("video")
+        if job.get("community")=="danmaku":needed.append("danmaku")
+        if any(not (folder/name).is_file() for name in needed):
+            raise Problem("cache_miss","预取仅复用本地文件。")
     cfg=dict(quiet=True,no_warnings=True,noplaylist=True,writesubtitles=True,proxy="",cachedir=False,
              socket_timeout=8,retries=1,extractor_retries=1,enable_file_urls=False)
     class SecureYDL(yt_dlp.YoutubeDL):
@@ -932,6 +943,7 @@ def _process(job,folder):
             resp.read=counted
             return resp
     def extract():
+        if warm:raise Problem("cache_miss","无本地元数据。")
         with SecureYDL(cfg) as y:
             # yt-dlp keeps only baseUrl. Capture alternates on this extractor instance.
             backups={}
@@ -1037,6 +1049,22 @@ def _process(job,folder):
     if not 0<=start<stop<=duration:raise Problem("invalid_interval","起点应早于片尾和终点。",duration=duration,start=start,end=stop)
     out=dict(bvid=bv,page=p,title=info["title"][:300],uploader=info.get("uploader"),duration=duration,
              range=[start,stop],subtitle="没有可读取的字幕，不代表没有对白。",frames=[])
+    # Apply paging before selecting timed subtitles and danmaku.
+    if mode and mode!="metadata":
+        page_seconds=12 if mode=="mp4" else 30
+        if mode in ("av","frames") and job["fps"]:
+            frame_span=job["frames"]/job["fps"]
+            if mode=="av" and job.get("full_audio") and stop-start>frame_span+1e-8:
+                # Reuse the midpoint sampler. Audio and all timestamps stay on the full interval.
+                out["sampling_note"]="已按画面数量上限均匀抽帧，音轨保留整段。固定帧率分页可选 sampling=paged。"
+                job=dict(job,fps=0)
+            else:
+                page_seconds=frame_span
+        if stop-start>page_seconds+1e-8:
+            out["requested_end"]=stop
+            stop=start+page_seconds
+            out["range"][1]=stop
+            out["next_start"]=stop
     if (mode and start+job["seconds"]>duration and mode!="metadata") or (not mode and job["end"]>duration):
         out["clamped_to_end"]=True
     if url_t is not None:
@@ -1073,7 +1101,8 @@ def _process(job,folder):
         px.metadata(job,out,folder,fetch,hits,info)
         return finish()
     dm=(tracks_by_lang.get("danmaku") or [{}])[0].get("url","")
-    audience(job,out,folder,fetch,hits,urlsplit(dm).path.rsplit("/",1)[-1].split(".")[0])
+    activity=[]
+    audience(job,out,folder,fetch,hits,urlsplit(dm).path.rsplit("/",1)[-1].split(".")[0],activity=activity)
     out.update(subtitle_source="none",subtitle_tracks=[k for k in tracks_by_lang if k!="danmaku"])
     policy=job.get("subtitles","auto")
     rows=[]
@@ -1085,8 +1114,13 @@ def _process(job,folder):
             tr=tracks[0]
             if tr.get("data"): content=tr["data"]
             else:
-                fetch(tr["url"],folder/"sub",2_000_000)
-                content=(folder/"sub").read_text()
+                cached=folder/("sub-"+hashlib.sha256(tr["url"].encode()).hexdigest()[:16])
+                if not cached.exists():
+                    if warm:raise FileNotFoundError()
+                    tmp=cached.with_suffix(".part")
+                    fetch(tr["url"],tmp,2_000_000)
+                    tmp.replace(cached)
+                content=cached.read_text()
             if content.lstrip().startswith("{"):
                 rows=[(x["from"],x["to"],x["content"]) for x in json.loads(content)["body"]]
             elif "-->" in content:
@@ -1098,7 +1132,8 @@ def _process(job,folder):
             break
         except Exception: continue
     formats=[f for f in info["formats"] if f.get("protocol")=="https"]
-    video=[f for f in formats if 0<(f.get("height") or 0)<=1080]
+    video=[f for f in formats if 0<(f.get("height") or 0)<=1080 or
+           (mode=="mp4" and 1080<(f.get("height") or 0)<=1920 and 0<(f.get("width") or 0)<=1080)]
     audio=[f for f in formats if f.get("vcodec")=="none"]
     fetched=set()
     failed=set()
@@ -1132,6 +1167,7 @@ def _process(job,folder):
         if name in tracks:return tracks[name]
         path=folder/name
         if not choices:raise MediaUnavailable(name)
+        if warm and not path.is_file():raise Problem("cache_miss","本地媒体已失效。")
         if not path.exists() and (duration>1200 or all(est_bytes(f)>limit for f in choices)):
             urls=media_candidates([dict(f,filesize=0,filesize_approx=0) for f in choices],limit)
             path=dash.Track(folder,name,urls,limit,start,stop,headers,hits,account_bytes)
@@ -1174,20 +1210,6 @@ def _process(job,folder):
             return finish()
         if not 0<stop-start<=30.000001:
             raise Problem("clip_limit","音画读取单次最多 30 秒。")
-        page_seconds=12 if mode=="mp4" else 30
-        if mode in ("av","frames") and job["fps"]:
-            frame_span=job["frames"]/job["fps"]
-            if mode=="av" and job.get("full_audio") and stop-start>frame_span+1e-8:
-                # Reuse the midpoint sampler. Audio and all timestamps stay on the full interval.
-                out["sampling_note"]="已按画面数量上限均匀抽帧，音轨保留整段。固定帧率分页可选 sampling=paged。"
-                job=dict(job,fps=0)
-            else:
-                page_seconds=frame_span
-        if stop-start>page_seconds+1e-8:
-            out["requested_end"]=stop
-            stop=start+page_seconds
-            out["range"][1]=stop
-            out["next_start"]=stop
         if mode=="mp4":
             raw,meta=_encode_mp4(video_path(),audio_path() if audio else None,start,stop-start,folder,
                                  fps=job["fps"],edge=job["width"],resource=True)
@@ -1299,16 +1321,16 @@ def _process(job,folder):
     elif mode and job.get("sampling")=="adaptive":
         audio_file=audio_path() if "audio_range" in out else None
         boundaries=[t for t,_,text in rows if text.strip() and start<t<stop]
-        count=samples=min(n,max(1,math.ceil(span*5)))
+        count=samples=min(n,max(1,math.ceil(span*12)))
         try:
-            times,out["adaptive"]=adaptive(vpath,audio_file,ff,start,stop,count,subtitle_times=boundaries)
+            times,out["adaptive"]=adaptive(vpath,audio_file,ff,start,stop,count,subtitle_times=boundaries,activity=activity)
         except (OSError,subprocess.SubprocessError,ValueError):
             out["adaptive"]={"fallback":"uniform"}
     elif job["mode"]=="adaptive" and not job["fps"]:
         try: audio_path()
         except Exception: pass
         boundaries=[t for t,_,text in rows if text.strip() and start<t<stop] if rows else None
-        try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n,subtitle_times=boundaries)
+        try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n,subtitle_times=boundaries,activity=activity)
         except Exception: out["adaptive"]={"fallback":"uniform"}
     crop=px.crop(job.get("region"))
     def extract_frame(t,size):
@@ -1367,7 +1389,14 @@ def _process(job,folder):
 if __name__=="__main__":
     socket.getaddrinfo=public_dns
     with tempfile.TemporaryDirectory() as tmp:
-        try: print(json.dumps(process(json.load(sys.stdin),Path(tmp)),ensure_ascii=False))
+        try:
+            job=json.load(sys.stdin)
+            if job.get("cache_only"):
+                # A prewarm process must never open a new network connection.
+                def offline(event,args):
+                    if event in ("socket.getaddrinfo","socket.connect"):raise PermissionError("local cache only")
+                sys.addaudithook(offline)
+            print(json.dumps(process(job,Path(tmp)),ensure_ascii=False))
         except Exception as e:
             issue=failure(e)
             print(type(e).__name__,issue["error"],file=sys.stderr)

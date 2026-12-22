@@ -40,6 +40,14 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             mock.assert_awaited_once()
             self.assertFalse(w.inflight)
 
+    async def test_prewarm_yields_to_foreground(self):
+        w=self.w
+        req=Request(mode="media",media="av",cache_only=True)
+        req.headers={"x-vision-priority":"background"}
+        with patch.object(w,"run_job") as run,patch.object(w,"active_jobs",1):
+            self.assertEqual(json.loads((await w.call(req)).body)["skipped"],"budget")
+            run.assert_not_awaited()
+
     async def test_queue_and_light_pool(self):
         w=self.w
         started,release=asyncio.Event(),asyncio.Event()

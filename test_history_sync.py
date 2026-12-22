@@ -77,6 +77,23 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):sync.confirm_clip(self.db,self.v,78,"test")
         self.assertEqual(sync.status(self.db,self.v)["target"],78)
 
+    def test_review_and_rewatch(self):
+        self.assertIsNone(sync.candidate(self.data,dict(mode="media",playback="review"),True,False))
+        for kind in ("audio","mp4"):
+            sync.queue(self.db,self.v,83.754)
+            sync.settle(self.db,self.v,-1,"verified",-1)
+            sync.delivered(self.db,self.item|dict(start=0,end=8,kind=kind,token="once",rewatch=True))
+            if kind=="mp4":
+                self.assertEqual(sync.status(self.db,self.v)["target"],-1)
+                sync.confirm_clip(self.db,self.v,8,"once")
+            sync.queue(self.db,self.v,10)
+            status=sync.status(self.db,self.v)
+            self.assertEqual((status["state"],status["target"]),("rewatch_queued",10))
+        self.assertEqual(self.publish(-1,-1,79,rewatch=True)["state"],"verified")
+        self.client.post.assert_called_once()
+        self.assertEqual(self.publish(80,rewatch=True)["state"],"ahead")
+        self.client.post.assert_called_once()
+
     def test_history_report(self):
         self.assertEqual(self.publish(None,70,79),dict(state="verified",remote=79))
         self.client.post.assert_called_once()

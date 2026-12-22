@@ -31,14 +31,18 @@ def cache_bytes():
 
 async def run_job(body,job):
     started=time.monotonic()
-    is_prefetch=job.get("mode")=="prefetch"
+    is_prefetch=job.get("mode")=="prefetch" or job.get("cache_only",False)
     sess=profiles.path(job.get("account","owner"))
     salt="v18:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
-    if job.get("media")=="mp4":salt+=":mp4-v2"
+    if job.get("media")=="mp4":salt+=":mp4-v3"
+    if job.get("mode")=="adaptive" or job.get("community") in ("auto","both","danmaku"):salt+=":timed"
     if job.get("gemini"):
         import gemini
         if not gemini.enabled(): return Response(status_code=403)
-    path=cache/(hashlib.sha256(body+salt.encode()).hexdigest()+".json")
+    key=body
+    if job.get("mode")=="media":
+        key=json.dumps({k:v for k,v in job.items() if k!="cache_only"},sort_keys=True).encode()
+    path=cache/(hashlib.sha256(key+salt.encode()).hexdigest()+".json")
     result=None
     if job.get("mode") not in ("my_bili","search","interaction","dynamic","prefetch") and path.exists() and not job.get("refresh") and ((job.get("community","none")=="none" and job.get("mode") not in ("metadata","search")) or time.time()-path.stat().st_mtime<=300):
         try: result=json.loads(path.read_bytes())
@@ -50,7 +54,8 @@ async def run_job(body,job):
         return JSONResponse(result)
     p=await asyncio.create_subprocess_exec(sys.executable,"media.py",stdin=-1,stdout=-1,stderr=-3,start_new_session=True)
     try:
-        out,_=await asyncio.wait_for(p.communicate(body),20 if is_prefetch else 75)
+        timeout=4 if job.get("cache_only") else (20 if is_prefetch else 75)
+        out,_=await asyncio.wait_for(p.communicate(body),timeout)
     except asyncio.TimeoutError:
         return Response(status_code=504)
     finally:
@@ -80,7 +85,7 @@ def overloaded():
 
 async def execute(body,job,light,background):
     global interactive_waiters,active_jobs
-    is_prefetch=job.get("mode")=="prefetch"
+    is_prefetch=job.get("mode")=="prefetch" or job.get("cache_only",False)
     if is_prefetch and (active_jobs>0 or busy.locked() or interactive_waiters or cache_bytes()>1_500_000_000):
         return JSONResponse({"skipped":"budget","stats":{}})
     gate=light_sem if light else busy
