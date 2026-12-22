@@ -34,6 +34,59 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(ValueError):profiles.save_login("owner",2,"same","x")
         with self.assertRaises(ValueError):profiles.path("../session")
 
+    def profile(self,response,account="assistant"):
+        profiles.save_login("assistant",123,"test-sess","test-csrf",1)
+        if account=="owner":profiles.save_login("owner",1,"primary",None)
+        def get(url):
+            if url.endswith("/nav"):
+                payload=dict(code=0,data=self.nav)
+            else:
+                self.assertEqual(url,f"https://api.bilibili.com/x/web-interface/card?mid={self.nav['mid']}")
+                if isinstance(response,Exception):raise response
+                payload=response
+            return httpx.Response(200,request=httpx.Request("GET",url),json=payload)
+        with patch.object(media.httpx,"Client") as client:
+            client.return_value.__enter__.return_value.get.side_effect=get
+            return media.process(dict(mode="my_bili",kind="profile",account=account),profiles.ROOT)
+
+    def test_profile_bio_and_counts(self):
+        sign="音乐 <3 🎵\n第二行 > 1"
+        card=dict(mid="123",sign=sign,face="//i0.hdslb.com/bfs/face/abc.jpg",
+                  level_info=dict(current_level=4),attention=17,birthday="private")
+        self.nav["money"]=20
+        out=self.profile(dict(code=0,data=dict(card=card,following=False,follower=0,archive_count=3,like_num=5)))
+        self.assertEqual((out["uid"],out["nickname"],out["account"]),("123","assistant","assistant"))
+        self.assertEqual((out["bio"],out["bio_status"]),(sign,"present"))
+        self.assertEqual(out["avatar_url"],"https://i0.hdslb.com/bfs/face/abc.jpg")
+        self.assertEqual(out["space_url"],"https://space.bilibili.com/123")
+        self.assertEqual([out[k] for k in ("level","following","followers","video_count","likes_received")],[4,17,0,3,5])
+        self.assertFalse({"birthday","money","bili_jct","SESSDATA","card"} & out.keys())
+
+    def test_profile_empty_owner_bio(self):
+        self.nav.update(mid=1,uname="owner")
+        with patch.object(profiles,"owner_uid",return_value=1):
+            out=self.profile(dict(code=0,data=dict(card=dict(mid=1,sign="",face="https://example.org/a.jpg"))),"owner")
+        self.assertEqual((out["account"],out["bio"],out["bio_status"]),("owner","","empty"))
+        self.assertIsNone(out["avatar_url"])
+
+    def test_profile_unavailable_bio(self):
+        for response in (httpx.ReadTimeout("private"),dict(code=-412),dict(code=0,data=dict(card=dict(mid=123)))):
+            with self.subTest(response=response):
+                out=self.profile(response)
+                self.assertTrue(out["logged_in"])
+                self.assertEqual((out["nickname"],out["bio"],out["bio_status"]),("assistant",None,"unavailable"))
+                self.assertIn("warning",out)
+                self.assertNotIn("private",str(out))
+
+    def test_profile_account_mismatch(self):
+        with self.assertRaises(media.Problem) as error:
+            self.profile(dict(code=0,data=dict(card=dict(mid=1,sign="private"))))
+        self.assertEqual(error.exception.data["error"],"account_mismatch")
+        self.assertNotIn("private",str(error.exception.data))
+        with patch.object(profiles,"owner_uid",return_value=1),self.assertRaises(media.Problem) as error:
+            self.profile(dict(code=0,data=dict(card=dict(mid=123,sign="wrong"))),"owner")
+        self.assertEqual(error.exception.data["error"],"account_mismatch")
+
     def enqueue(self):
         data=review.proposal(self.client,self.job,123)
         return review.enqueue(data,"reason",123)["id"]

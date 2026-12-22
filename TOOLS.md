@@ -15,7 +15,7 @@
 | search_bilibili | 按关键词、排序（综合/播放/最新/弹幕/收藏）与时长筛选搜索 B 站视频，返回 BV、标题、UP 主、时长、简介与 cover_url（传 covers=1–6 与 cover_offset 可附带封面 JPEG），可直接转交给 analyze_bilibili。 |
 | bilibili_feed | 读取关注动态，all 或 video。返回 post、作者、时间、摘要、图片数和可用的 BV 号。继续用 read_dynamic 看图。 |
 | bilibili_inbox | summary 只返回未读数。replies、mentions、likes、followers、community 分别查询回复、@、赞、近期粉丝和社区中心标题。sessions、unfollowed、strangers、filtered 查看单聊列表，thread 加 peer_uid 读取指定会话。需在服务端显式开启。 |
-| my_bilibili | 只读查询当前账号登录信息（profile）、推荐（home）、历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
+| my_bilibili | 只读查询当前账号个人资料（profile，含昵称、UID、简介 bio、头像与主页链接、等级和公开统计）、推荐（home）、历史记录（history）、稍后再看（watchlater）、点赞（likes）、投币（coins）和收藏夹（favorites），支持 covers=1–6 附带封面图。不落盘缓存、不返回账号凭据。 |
 | music_features | 0.5 至 30 秒，按 next_start 续读。HTDemucs 分离人声与鼓，RMVPE 估计人声音高，结合频谱变化和自相关估计拍点及 BPM。原始音轨不回传。 |
 | bilibili_home | 返回所选账号的精简推荐（1–20 条）与带编号、标题、UP 主、时长的缩略图拼图，附 `SAVED`/`SKIP`/`DONE`/`SEEN`/`PREV` 角标。支持 `refresh`/`next`/`prev`/`current` 快照翻页，可用 `video="#N"` 直接点开。 |
 | read_dynamic | 读取动态 ID、动态链接、opus 和短链接。用 images、offset 翻页读取原帖和转发配图。 |

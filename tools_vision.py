@@ -178,7 +178,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
                           cursor_view_at:Annotated[int,Field(ge=0)]=0,
                           covers:Annotated[int,Field(ge=0,le=6)]=0,
                           cover_offset:Annotated[int,Field(ge=0,le=30)]=0):
-        """Read account lists: profile, home, history, watchlater, likes, coins, favorites (omit folder_id to list folders)."""
+        """Read the selected account's profile (nickname, UID, bio, avatar URL, public counts), home, history, watchlater, likes, coins or favorites (omit folder_id to list folders)."""
         r=await fetch_worker(dict(mode="my_bili",kind=kind,folder_id=folder_id,keyword=keyword.strip(),
             page=page,limit=limit,cursor_max=cursor_max,cursor_view_at=cursor_view_at,covers=covers,cover_offset=cover_offset))
         if error:=worker_error(r):return error
