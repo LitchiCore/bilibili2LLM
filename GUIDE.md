@@ -46,6 +46,8 @@ read_bilibili_media 可加 danmaku=true、danmaku_limit=15，按实际返回的�
 
 验证客户端能否处理 MP4 时，可以单独调用 read_bilibili_media(video="BV1GJ411x7h7", media="mp4", start=35, seconds=4, fps=24, width=960, playback="review", sync_bili=false)。只使用这次返回的文件，交给当前客户端已有的解码工具，提取第 0、48、95 帧（从零开始），报告实际解码帧数和画面变化。无法取得文件时说明卡在资源访问还是解码。不要用返回的帧数、标题或另调图片来代替这项验证，不要把 Base64 当文本抄入上下文。
 
+读取声音时看 `audio_status`。`available` 表示已解码到非零采样，`no_audio` 表示已核对本分 P 的视频流，没有音轨，`silent` 表示有音轨、仅本次 `audio_checked_range` 内的解码采样全为零。这两种无声情况都正常，照常看画面，无需重试或特意报告，除非用户关心声音。仅 `error` 表示音频获取或解码失败，可按需重试。未检查音频时可能没有状态，不能据此判断有无声音。
+
 ChatGPT 网页端首选 av 同时听声看图。若 MP4 只显示资源对象，改用 av。按 range 和 audio_range 核对范围。av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。检查实际收到的音频和图片块，包括 content_items。只看到文字时可改用字幕、audio_features 或 analyze_bilibili，避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。
 
 ## timeline · 统一时间轴、续看与覆盖缺口

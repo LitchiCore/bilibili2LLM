@@ -5,8 +5,8 @@ Topic=Literal["overview","timeline","accounts","inbox","progress","visual","samp
 CHAPTERS={
 "media":("原声、连续画面与音画同步","""read_bilibili_media(video="BV18sGgzFEz1",start=10,seconds=6,fps=2) 返回带原片时间的 JPEG 和同段 WAV。听语气、笑声、唱腔可选 media="audio"，动作细节选 frames，音画卡点选 av。显式参数优先于 preset。immersive、study 保留平台字幕。
 av 指定 max_frames 或省略 fps 时，画面超额就均匀抽稀，原声保留整段（最长 30 秒）。例如 seconds=4、max_frames=2 返回 4 秒原声与两帧。固定帧率分页用 sampling="paged" 或只指定 fps，按 next_start 续取。
-也可用 preset="immersive" 或 sampling="adaptive",seconds=30,max_frames=16，按镜头、运动、字幕起点、画面下部变化和声音突变/起音选点。
-danmaku=true、danmaku_limit=15 附带本段弹幕。immersive 默认开启。adaptive 在切镜、运动或弹幕爆发时局部加密。回看选 playback="review"。
+sampling="adaptive",seconds=30,max_frames=16 优先看切镜、运动、字幕变化、起音和弹幕爆发。danmaku=true 附带弹幕，回看选 playback="review"。
+audio_status 为 available 表示有声音，no_audio 表示本分 P 无音轨，silent 仅指 audio_checked_range 内静音。两种无声都正常，照常看画面，无需重试或特意提及。只有 error 表示获取或解码失败，不能据此断定无声。
 可解码文件时，用 media="mp4",fps=24,width=1280,seconds=4 看快速动作。每页最多 12 秒、3 MB，默认 4 FPS、最长边 480。width 为 160–1920 的偶数，等比缩小。fps 为 1–60。核对 source_fps、frame_count 和实际尺寸，重复帧不会补出细节。收到资源后先确认能解码，不能解码就用 av。
 ChatGPT 网页端可用 av 同时听声看图。按 range/audio_range 核对范围，按 next_start 续取。只看到文字时避免声称听过原声。仅在用户明确要求时使用另计配额的 gemini_bilibili。"""),
 "timeline":("统一时间轴、续看与覆盖缺口","""想核对某句台词、反应和画面是否同时发生，可用 video_timeline(bv="BV1nP1tzVEih",page=1,start=0,end=12,step=3,images=2)。原片秒数左闭右开，每页最多 12 格、60 秒，按 next_start 翻页。默认只读已有索引。缺资料时 collect=True 会采集本页画面、字幕、声音和弹幕，不移动续看位置。

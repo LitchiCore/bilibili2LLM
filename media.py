@@ -153,7 +153,9 @@ def gpu_subtitles(audio_path,start,stop,folder,hits,stats):
             hits.add("transcript")
             break
     else:
-        pcm=ff(audio_path(),start,"-t",str(until-start),"-ac","1","-ar","16000","-f","s16le")
+        pcm=audio_pcm(audio_path(),start,until-start,16000)
+        if not pcm.strip(b"\0"):
+            return dict(subtitle="",subtitle_source="none",subtitle_next_start=until if until<stop else None)
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
             sock.settimeout(54)
             sock.connect("/run/vision-asr.sock")
@@ -191,6 +193,9 @@ def failure(exc):
         return presets.enrich_error(dict(error="range_unavailable",message="上游未提供可读取的 DASH 分段，请稍后重试或仅读取字幕。"))
     if isinstance(exc,MediaUnavailable):
         stream=str(exc)
+        if stream=="audio":
+            return presets.enrich_error(dict(error="audio_stream",audio_status="error",stream=stream,
+                message="音频获取或解码失败，不能据此判断原视频无声。可稍后重试。"))
         return presets.enrich_error(dict(error=stream+"_stream",message="媒体流不可用，请稍后重试或仅读取字幕。",stream=stream))
     if isinstance(exc,(httpx.TimeoutException,subprocess.TimeoutExpired)):
         return presets.enrich_error(dict(error="timeout",message="读取超时，请缩短区间或稍后重试。",retry_after_ms=3000))
@@ -906,20 +911,51 @@ def _gemini_clip(vpath,apath,start,span,include_video,folder):
             pass
     return None,None,None
 
-def wav_clip(path,start,span):
-    """Write a seekable WAV header with the actual sample count."""
-    rate=24000
-    # Decode one AAC packet beyond the boundary so resampling cannot shorten the page.
-    # Trim at the requested sample, never pad a genuinely short source.
-    pcm=ff(path,start,"-t",str(span+.1),"-vn","-ac","1","-ar",str(rate),"-f","s16le")
-    pcm=pcm[:round(rate*span)*2]
-    if len(pcm)<600:
+AUDIO_ERRORS=(MediaUnavailable,dash.RangeError,httpx.HTTPError,subprocess.SubprocessError,OSError)
+
+def embedded_audio(path,start):
+    """Check the selected local MOV/DASH input, not the absence of a separate rendition."""
+    path,_=dash.local(path,start,.2)
+    proc=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-hide_banner","-nostats",
+        "-progress","pipe:1","-protocol_whitelist","file","-f","mov","-i",str(path),
+        "-map","0:v:0","-c","copy","-frames:v","1","-f","null","-"],
+        capture_output=True,timeout=8,check=True,env={"PATH":"/usr/bin:/bin"})
+    streams=proc.stderr.partition(b"Stream mapping:")[0]
+    if not re.search(rb"(?m)^frame=[1-9]",proc.stdout) or not re.search(rb"(?m)^\s*Stream #0:\d+.*: Video:",streams):
         raise MediaUnavailable("audio")
+    return bool(re.search(rb"(?m)^\s*Stream #0:\d+.*: Audio:",streams))
+
+def audio_pcm(path,start,span,rate,channels=1):
+    # Read one extra AAC packet for resampling, then trim to the requested interval.
+    pcm=ff(path,start,"-t",str(span+.1),"-xerror","-map","0:a:0","-vn","-ac",str(channels),
+           "-ar",str(rate),"-f","s16le")
+    pcm=pcm[:round(rate*span)*channels*2]
+    if not pcm or len(pcm)%(channels*2):
+        raise MediaUnavailable("audio")
+    return pcm
+
+def describe_audio(out,pcm,start,rate,channels=1):
+    if not pcm:raise MediaUnavailable("audio")
+    # No loudness gate: even a quiet signal is evidence. Empty PCM is never silence.
+    silent=not pcm.strip(b"\0")
+    out.update(has_audio=True,audio_status="silent" if silent else "available",
+               audio_checked_range=[start,round(start+len(pcm)/(2*channels*rate),6)])
+    if silent:out["audio_note"]="有音轨，当前检测区间为静音，正常观看即可。不能推断整片无声。"
+
+def no_audio(out):
+    out.update(has_audio=False,audio_status="no_audio",
+               audio_note="已检查当前分 P 的视频流，没有音轨。可正常看画面，无需重试音频。")
+
+def audio_failure(out):
+    out.update(audio_status="error",audio_error="音频获取或解码失败，不能据此判断原视频无声。可稍后重试。")
+
+def attach_wav(out,pcm):
+    rate=24000
     buffer=BytesIO()
     with wave.open(buffer,"wb") as stream:
         stream.setparams((1,2,rate,0,"NONE",""))
         stream.writeframes(pcm)
-    return base64.b64encode(buffer.getvalue()).decode(),len(pcm)/(2*rate)
+    out.update(wav=base64.b64encode(buffer.getvalue()).decode(),audio_range=out["audio_checked_range"])
 
 def process(job,folder):
     account=job.get("account","owner")
@@ -1007,7 +1043,7 @@ def _process(job,folder):
                 "description":(data.get("description") or "")[:600],
                 "tags":[str(t)[:40] for t in (data.get("tags") or [])[:12]],
                 "thumbnail":_safe_cover_url(data.get("thumbnail")),
-                "formats":[{k:f.get(k) for k in ("url","protocol","height","width","fps","vcodec","abr","tbr","filesize","filesize_approx")} | {"backups":backups.get(f.get("url"),[])} for f in data["formats"]]}
+                "formats":[{k:f.get(k) for k in ("url","protocol","height","width","fps","vcodec","acodec","abr","tbr","filesize","filesize_approx")} | {"backups":backups.get(f.get("url"),[])} for f in data["formats"]]}
     if job["mode"] in ("audience","replies"):
         def view():
             tmp=folder/f"view-{os.getpid()}.part"
@@ -1098,7 +1134,7 @@ def _process(job,folder):
             frame_span=job["frames"]/job["fps"]
             if mode=="av" and job.get("full_audio") and stop-start>frame_span+1e-8:
                 # Reuse the midpoint sampler. Audio and all timestamps stay on the full interval.
-                out["sampling_note"]="已按画面数量上限均匀抽帧，音轨保留整段。固定帧率分页可选 sampling=paged。"
+                out["sampling_note"]="已按画面数量上限均匀抽帧，抽帧上限不缩短音频请求区间。固定帧率分页可选 sampling=paged。"
                 job=dict(job,fps=0)
             else:
                 page_seconds=frame_span
@@ -1217,8 +1253,6 @@ def _process(job,folder):
         else:download(choices,path,limit)
         tracks[name]=path
         return path
-    def audio_path():
-        return track("audio",sorted(audio,key=lambda f:f.get("abr") or 9999),48_000_000)
     def est_bytes(f):
         return f.get("filesize") or f.get("filesize_approx") or ((f.get("tbr") or 0)*125*duration)
     target_h=480 if duration>600 else 720
@@ -1237,6 +1271,49 @@ def _process(job,folder):
                 try:return track(name,choices,180_000_000)
                 except MediaUnavailable:raise MediaUnavailable("video") from None
         return track("video",video,180_000_000)
+    mixed=[f for f in video if f.get("acodec") not in (None,"","none")]
+    advertised=any(f.get("vcodec")=="none" or f.get("acodec") not in (None,"","none") for f in info["formats"])
+    def audio_path():
+        if "audio" in tracks:return tracks["audio"]
+        if out.get("audio_status") in ("no_audio","error"):return None
+        try:
+            if audio:
+                path=track("audio",sorted(audio,key=lambda f:f.get("abr") or 9999),48_000_000)
+                out.update(has_audio=True,audio_source="separate")
+                return path
+            path=video_path()
+            if not embedded_audio(path,start):
+                # A listed track that we could not retrieve is not evidence of a soundless video.
+                if mixed:
+                    path=track("muxed",mixed,180_000_000)
+                    if not embedded_audio(path,start):raise MediaUnavailable("audio")
+                elif advertised:
+                    raise MediaUnavailable("audio")
+                else:
+                    no_audio(out)
+                    return None
+            tracks["audio"]=path
+            out.update(has_audio=True,audio_source="embedded")
+            return path
+        except AUDIO_ERRORS:
+            audio_failure(out)
+            return None
+
+    def read_audio(span,rate,channels=1):
+        path=audio_path()
+        if path is None:return None
+        try:
+            pcm=audio_pcm(path,start,span,rate,channels)
+            describe_audio(out,pcm,start,rate,channels)
+            return pcm
+        except AUDIO_ERRORS:
+            audio_failure(out)
+            return None
+
+    def deliver_audio(span):
+        pcm=read_audio(span,24000)
+        if pcm:attach_wav(out,pcm)
+
     if mode:
         if job.get("preset") not in ("immersive","study"):
             out.pop("subtitle",None)
@@ -1244,7 +1321,17 @@ def _process(job,folder):
             out.pop("subtitle_next_start",None)
         elif out.get("subtitle_source")=="none":
             out.pop("subtitle",None)
-        out.update(media=mode,has_audio=bool(audio))
+        out.update(media=mode,has_audio=advertised)
+        if not advertised and mode in ("metadata","frames"):
+            # Keep the legacy boolean as a format hint. A probe must not trigger media downloads here.
+            out["audio_note"]="格式列表未声明音轨，尚未验证是否有内嵌音频。需确认时用 av。"
+            cached_video=folder/"video"
+            if cached_video.is_file():
+                try:
+                    out["has_audio"]=embedded_audio(cached_video,start)
+                    out.pop("audio_note")
+                    if not out["has_audio"]:no_audio(out)
+                except AUDIO_ERRORS:pass
         if mode=="metadata":
             out.pop("range")
             source=video[0] if video else {}
@@ -1253,30 +1340,32 @@ def _process(job,folder):
         if not 0<stop-start<=30.000001:
             raise Problem("clip_limit","音画读取单次最多 30 秒。")
         if mode=="mp4":
-            raw,meta=_encode_mp4(video_path(),audio_path() if audio else None,start,stop-start,folder,
+            vpath=video_path()
+            sound=read_audio(stop-start,24000)
+            raw,meta=_encode_mp4(vpath,tracks["audio"] if sound else None,start,stop-start,folder,
                                  fps=job["fps"],edge=job["width"],resource=True)
             out.update(meta)
             out["mp4"]=base64.b64encode(raw).decode()
             return finish()
         if mode in ("av","audio"):
-            if audio:
-                try:
-                    out["wav"],length=wav_clip(audio_path(),start,stop-start)
-                    out["audio_range"]=[start,round(start+length,6)]
-                except (MediaUnavailable,subprocess.SubprocessError):
-                    if mode=="audio":raise MediaUnavailable("audio")
-                    out["audio_error"]="音轨读取失败，可单独重试 audio"
-            else:
-                out["audio_error"]="来源没有可用的独立音轨"
-            if mode=="audio":return finish()
+            deliver_audio(stop-start)
+            if mode=="audio":
+                if out.get("audio_error"):raise MediaUnavailable("audio")
+                return finish()
     if job["mode"]=="music":
         until=min(stop,start+30)
         if 0<stop-until<.5:until=stop-.5
-        pcm=ff(audio_path(),start,"-t",str(until-start),"-ac","2","-ar","44100","-f","s16le")
+        pcm=read_audio(until-start,44100,2)
+        if out.get("audio_error"):raise MediaUnavailable("audio")
+        if not pcm or out["audio_status"]=="silent":return finish()
         result=px.infer(dict(op="music",start=start,pcm=base64.b64encode(pcm).decode()))
         stats.update(gpu_peak_mib=result.pop("gpu_peak_mib",None),music_seconds=result.pop("compute_seconds"))
         out.update(music=result,scanned_until=until,next_start=until if until<stop else None)
         return finish()
+    if job["mode"]=="audio":
+        feature_pcm=read_audio(min(stop-start,120),16000)
+        if out.get("audio_error"):raise MediaUnavailable("audio")
+        if not feature_pcm or out["audio_status"]=="silent":return finish()
     if policy=="none" and not mode:
         out.update(subtitle="已跳过字幕读取",subtitle_source="skipped")
     elif not mode and out["subtitle_source"]=="none" and policy!="platform" and job["mode"] not in ("ocr","visual"):
@@ -1286,19 +1375,24 @@ def _process(job,folder):
             rows=list(srt_rows(out["subtitle"]))
         elif policy=="auto" and job["mode"]!="audio":
             whisper_failed=False
-            if audio:
+            if audio_path() is not None:
                 try:
                     out.update(gpu_subtitles(audio_path,start,stop,folder,hits,stats))
                     rows=list(srt_rows(out["subtitle"]))
                 except Exception as exc:
                     whisper_failed=True
                     print("ASR:",type(exc).__name__,file=sys.stderr)
-            if whisper_failed:
+            if whisper_failed or out.get("audio_error"):
                 out.update(subtitle="音频获取或显卡转写失败，请稍后重试。",subtitle_source="failed")
             elif not rows:
                 px.region_box(job.get("subtitle_region"))
                 captions.process(job,out,video_path,audio_path,folder,hits,stats,ff,px.ocr,gpu_subtitles,srt_rows,subtitle_page)
                 rows=list(srt_rows(out["subtitle"]))
+        elif audio_path() is None:
+            if out.get("audio_error"):
+                out.update(subtitle=out["audio_error"],subtitle_source="failed")
+            else:
+                out.update(subtitle="本分 P 无音轨可转写，可用 subtitles='ocr' 查看画面文字。",subtitle_source="none")
         else:
             try:
                 out.update(gpu_subtitles(audio_path,start,min(stop,start+120) if job["mode"]=="audio" else stop,folder,hits,stats))
@@ -1332,15 +1426,16 @@ def _process(job,folder):
             socket.getaddrinfo=orig_dns
             globals()["roots"]=roots_before
     if job.get("gemini") and not job.get("gemini_video",True):
-        if not audio: raise MediaUnavailable("audio")
         apath=audio_path()
+        if out.get("audio_error"):raise MediaUnavailable("audio")
+        if apath is None:return finish()
         _,g_audio,g_mime=_gemini_clip(None,apath,start,stop-start,False,folder)
         if not g_audio: raise MediaUnavailable("audio")
         run_gemini(None,g_audio,g_mime,False)
         return finish()
     if job["mode"]=="info": return finish()
     if job["mode"]=="audio":
-        px.audio(job,out,audio_path(),ff,rows)
+        px.audio(job,out,feature_pcm,rows)
         return finish()
     size=job["width"]
     vpath=video_path()
@@ -1369,8 +1464,7 @@ def _process(job,folder):
         except (OSError,subprocess.SubprocessError,ValueError):
             out["adaptive"]={"fallback":"uniform"}
     elif job["mode"]=="adaptive" and not job["fps"]:
-        try: audio_path()
-        except Exception: pass
+        audio_path()
         boundaries=[t for t,_,text in rows if text.strip() and start<t<stop] if rows else None
         try: times,out["adaptive"]=adaptive(vpath,tracks.get("audio"),ff,start,stop,n,subtitle_times=boundaries,activity=activity)
         except Exception: out["adaptive"]={"fallback":"uniform"}
@@ -1405,21 +1499,20 @@ def _process(job,folder):
     if mode:
         out["frame_times"]=[frame[0] for frame in out["frames"]]
         return finish()
-    if job.get("include_audio") and audio:
-        try:
-            out["wav"],length=wav_clip(audio_path(),start,min(30.0,stop-start))
-            out["audio_range"]=[start,round(start+length,6)]
-        except (MediaUnavailable,subprocess.SubprocessError):
-            out["audio_error"]="原声读取失败，本次仅返回画面与字幕"
-    if audio:
-        try:
-            audio_path()
-            seconds=min(120,span)
-            pcm=array.array("h",ff(audio_path(),start,"-t",str(seconds),"-ac","1","-ar","8000","-f","s16le"))
-            pcm=pcm[:math.ceil(seconds*8000)]
+    if job.get("include_audio"):
+        deliver_audio(min(30.0,span))
+    if out.get("audio_status") not in ("no_audio","error"):
+        seconds=min(120,span)
+        if "wav" in out:
+            # A longer analysis window must not override the status of the delivered WAV.
+            try:raw=audio_pcm(audio_path(),start,seconds,8000)
+            except AUDIO_ERRORS:raw=None
+        else:
+            raw=read_audio(seconds,8000)
+        if raw:
+            pcm=array.array("h",raw)
             out["rms_dbfs_per_second_from_start"]=[round(10*math.log10(max(1,sum(x*x for x in block)/len(block))/32768**2),1)
                 for i in range(0,len(pcm),8000) if (block:=pcm[i:i+8000])]
-        except Exception: out["audio"]="无法读取音频"
     if job.get("gemini"):
         apath=tracks.get("audio")
         g_video,g_audio,g_mime=_gemini_clip(vpath,apath,start,span,True,folder)

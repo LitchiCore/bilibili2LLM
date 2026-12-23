@@ -120,10 +120,12 @@ def process(job,out,video_path,audio_path,folder,hits,stats,ff,ocr,transcribe,pa
         if auto:until=min(stop,start+24/fps)
     speech=[]
     try:
-        source=transcribe(audio_path,start,until,folder,hits,stats)
-        speech=list(parse(source["subtitle"]))
-        for k in ("subtitle_device","subtitle_precision","subtitle_language"):out[k]=source[k]
-        if source.get("subtitle_next_start") is not None:until=min(until,source["subtitle_next_start"])
+        if audio_path() is not None:
+            source=transcribe(audio_path,start,until,folder,hits,stats)
+            speech=list(parse(source["subtitle"]))
+            for k in ("subtitle_device","subtitle_precision","subtitle_language"):
+                if k in source:out[k]=source[k]
+            if source.get("subtitle_next_start") is not None:until=min(until,source["subtitle_next_start"])
     except Exception:
         out["whisper_error"]="语音校验不可用，画面文字未经语音核对"
     stats["gpu_peak_mib"]=max(stats.get("gpu_peak_mib") or 0,stats.get("ocr_peak_mib") or 0)

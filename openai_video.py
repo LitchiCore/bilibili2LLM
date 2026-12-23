@@ -71,11 +71,16 @@ async def respond_to_video_call(session,call,sources):
             output["frames"]=[
                 dict(timestamp_seconds=t,image_url="data:image/jpeg;base64,"+_jpeg(b,frames.get("size")))
                 for t,b in zip(data["frame_times"],images,strict=True)]
-        if "audio" in modalities and meta["has_audio"]:
+        if "audio" in modalities:
             sound=next((b for b in blocks if b.type=="audio"),None)
-            if not sound or sound.mimeType!="audio/wav":
+            if sound and sound.mimeType=="audio/wav":
+                output["audio"]=dict(start_seconds=data["audio_range"][0],audio_url="data:audio/wav;base64,"+sound.data)
+            elif data.get("audio_status")=="no_audio":
+                if not output:
+                    reply["output"]="This video has no audio track. No retry is needed."
+                    return reply
+            elif meta["has_audio"] or data.get("audio_status")=="error":
                 raise ValueError("missing audio")
-            output["audio"]=dict(start_seconds=data["audio_range"][0],audio_url="data:audio/wav;base64,"+sound.data)
         if not output:
             raise ValueError("empty")
         reply["output"]=output

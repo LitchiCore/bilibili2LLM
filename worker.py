@@ -34,6 +34,7 @@ async def run_job(body,job):
     is_prefetch=job.get("mode")=="prefetch" or job.get("cache_only",False)
     sess=profiles.path(job.get("account","owner"))
     salt="v18:"+(str(sess.stat().st_mtime_ns) if sess.exists() else "-")
+    if job.get("mode") in ("media","sample","adaptive","keyframes","music","audio","info"):salt+=":audio-status-v1"
     if job.get("media")=="mp4":salt+=":mp4-v3"
     if job.get("mode")=="adaptive" or job.get("community") in ("auto","both","danmaku"):salt+=":timed"
     if job.get("gemini"):

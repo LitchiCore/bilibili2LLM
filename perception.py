@@ -166,9 +166,8 @@ def visual(job,out,video,ff):
         prev=img
     out.update(visual=rows,scanned_until=until,next_start=until if until<end else None)
 
-def audio(job,out,path,ff,rows):
+def audio(job,out,pcm,rows):
     start,end=out["range"];until=min(end,start+120)
-    pcm=ff(path,start,"-t",str(until-start),"-ac","1","-ar","16000","-f","s16le")
     results=infer(dict(op="audio",start=start,pcm=base64.b64encode(pcm).decode(),
         events=job.get("events",True),speakers=job.get("speakers",False),chart=job.get("chart",False)))
     tokens=0

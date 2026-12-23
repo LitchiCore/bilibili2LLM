@@ -173,7 +173,7 @@ RECOVERY_HINTS = {
     "extract_failed": "视频信息提取失败，请核对链接、账号状态与平台可用性。",
     "insufficient_scope": "当前连接缺少 memory:write 权限，请在本人域名重新授权写入范围；只读工具可继续使用。",
     "video_stream": "视频流获取失败或超限，可稍后重试，或先读取音频/平台字幕。",
-    "audio_stream": "音频流获取失败或无独立音轨，可改看画面或读取平台字幕。",
+    "audio_stream": "音频获取或解码失败，可稍后重试或先看画面与字幕。不能据此推断原视频无声。",
     "csrf_failed": "助手账号 CSRF 校验失败，请重新扫码登录助手账号后再试。",
     "write_refused": "B 站拒绝了此次写入（可能触发内容审核、冷却、重复发送或等级限制），请检查内容和平台提示后再决定是否修改。",
     "write_ambiguous": "写入请求超时或连接中断，结果未知。请先到 B 站核实是否已发出，切勿盲目重发。",
@@ -232,6 +232,8 @@ def build_next_actions(tool: str, data: dict, job=None) -> list[str]:
         elif data.get("subtitle_next_start") is not None:
             actions.append(f"续读字幕：mode='info', start={data['subtitle_next_start']}")
     elif tool == "read_bilibili_media":
+        if data.get("audio_status")=="no_audio":
+            return []
         if data.get("next_start") is not None:
             actions.append(f"续读音画：read_bilibili_media(bv='{data.get('bvid','')}', start={data['next_start']})")
         if data.get("audio_error"):

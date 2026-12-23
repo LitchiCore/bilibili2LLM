@@ -164,6 +164,9 @@ if "--media" in sys.argv:
         blocks=call("read_bilibili_media",video=bv,media=kind,**kw)
         info=json.loads(blocks[0]["text"])
         assert info["bvid"]==bv and info["media"]==kind
+        if kind in ("av","audio","mp4"):
+            assert info["audio_status"] in ("available","silent") and not info.get("audio_error")
+            if kind!="mp4":assert info["audio_checked_range"]==info["audio_range"]
         print(kind,info.get("range"),info.get("frame_times"),info.get("audio_range"),info["stats"]["seconds"],flush=True)
         return info,blocks[1:]
     meta,_=read("metadata")

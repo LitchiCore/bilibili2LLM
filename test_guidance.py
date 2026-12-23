@@ -11,6 +11,8 @@ class GuideTest(unittest.TestCase):
         self.assertIn("504",guide("performance"))
         self.assertIn("focus_time",guide("sampling"))
         self.assertIn("什么梗",guide())
+        for term in ("audio_status","available","silent","no_audio","error"):
+            self.assertIn(term,guide("media"))
         self.assertIn("bilibili_emotes",guide())
         self.assertIn("comment_emotes=true",guide("community"))
         self.assertIn("memory:write",guide("emotes"))

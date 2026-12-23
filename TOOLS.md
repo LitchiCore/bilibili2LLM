@@ -72,7 +72,9 @@ read_bilibili_media 可加 danmaku=true、danmaku_limit=15，按实际返回的�
 
 搜索的 page 从 1 开始，位置为 `(page-1)*limit`。续页建议直接传 `offset=上次的 next_offset`，可更换 limit，最多取前 400 个排名位置。上游每 20 条缓存 5 分钟，跨页排名可能随时间变化。视频标识参数支持纯 BV 号别名 video 或 bv，带 start 的区间可选 end 或 seconds。每对参数只传一个。
 
-`media="metadata"` 返回候选视频流的尺寸、帧率、时长与音轨标志。
+`media="metadata"` 返回候选视频流的尺寸、帧率、时长与音轨标志。仅查元数据时 `has_audio` 可能只反映格式列表。确认内嵌音轨要实际读取媒体。
+
+读取声音时 `audio_status` 取值为 `available`（解码到信号）、`no_audio`（已核对来源无音轨）、`silent`（仅检测区间静音）或 `error`（获取或解码失败）。两种正常无声情形均无需报错或重试。`audio_checked_range` 是实际检测范围，只有返回 WAV 才提供 `audio_range`。静音 WAV 保留原时长，无音轨时不补造音频。
 
 可解码文件时，用 media="mp4",fps=24,width=1280,seconds=4 看快速动作。每页最多 12 秒、3 MB，默认 4 FPS、最长边 480。width 为 160–1920 的偶数，等比缩小。fps 为 1–60。核对 source_fps、frame_count 和实际尺寸，重复帧不会补出细节。收到资源后先确认能解码，不能解码就用 av。 超过 12 秒按 next_start 续读。编码器会按片长限制码率，仍超出 3 MB 时返回 clip_limit，缩短 seconds 后重试。max_frames 只限制图片。资源随结果内嵌，URI 只作标识。客户端若过滤音频或视频，使用 JPEG、字幕和 audio_features。媒体读取复用原片与结果缓存，不推进续看游标。
 
