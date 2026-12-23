@@ -16,6 +16,9 @@ class GuideTest(unittest.TestCase):
         self.assertIn("bilibili_emotes",guide())
         self.assertIn("comment_emotes=true",guide("community"))
         self.assertIn("memory:write",guide("emotes"))
+        self.assertIn("永久保存",guide("accounts"))
+        for term in ("search_memory","diary","feedback","draft_id","related_to","memory:write"):
+            self.assertIn(term,guide("memory"))
         for term in ("danmaku=True","danmaku_offset","density","可见池","打字有延迟"):
             self.assertIn(term,guide("danmaku"))
         for topic in CHAPTERS:

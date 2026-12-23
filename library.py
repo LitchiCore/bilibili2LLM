@@ -2,7 +2,7 @@
 import os, sqlite3, json, time, re, base64, secrets
 from media import srt_rows
 
-import profiles, history_sync
+import profiles, history_sync, memories
 SCHEMA="""
 PRAGMA journal_mode=WAL;
 PRAGMA secure_delete=ON;
@@ -56,6 +56,7 @@ class Library:
                 conn.execute("ALTER TABLE video_shelf ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
             if "events" not in cols:
                 conn.execute("ALTER TABLE video_shelf ADD COLUMN events TEXT NOT NULL DEFAULT '[]'")
+            memories.setup(conn)
             self.connections[name]=conn
     def current(self):return self.connections[profiles.active.get()]
     def execute(self,*args):return self.current().execute(*args)
@@ -438,21 +439,12 @@ def history(v,offset):
     if not row:return {}
     return dict(row)|dict(meta=json.loads(row["meta"] or "null"),counts=dict(db.execute("SELECT kind,count(*) FROM entries WHERE v=? GROUP BY kind",(v,))))
 
-def edit(v,action,note_id,text,start,end):
+def edit(v,action,note_id,text,start,end,**options):
     with db:
-        if not history(v,0):raise ValueError("未收录此视频")
         if action=="forget":
+            if not v or not has_video(v):raise ValueError("未收录此视频")
             if db.execute("SELECT 1 FROM jobs WHERE v=? AND state='running'",(v,)).fetchone():raise ValueError("先取消该视频索引")
             db.execute("DELETE FROM jobs WHERE v=?",(v,))
             db.execute("DELETE FROM videos WHERE v=?",(v,))
             return {"forgotten":v}
-        if action!="delete" and (not text.strip() or (end and end<start)):raise ValueError("笔记或时间范围无效")
-        if action=="add":
-            note_id=add(v,"note","model-subjective",start,end or start,text,identity=secrets.token_hex(16))
-        else:
-            clause=" WHERE v=? AND id=? AND kind='note'"
-            result=db.execute("DELETE FROM entries"+clause,(v,note_id)) if action=="delete" else db.execute(
-                "UPDATE entries SET t=?,until=?,body=?,folded=?"+clause,(start,end or start,text,text.casefold(),v,note_id))
-            if not result.rowcount:raise ValueError("没有对应笔记")
-        return {"action":action,"note_id":note_id}
-
+        return memories.edit(db.current(),v,action,note_id,text,start,end,**options)

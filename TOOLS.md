@@ -22,9 +22,8 @@
 | read_dynamic | 读取动态 ID、动态链接、opus 和短链接。用 images、offset 翻页读取原帖和转发配图。 |
 | viewing_progress / report_progress | 查看本地位置、感想、同步目标和回读状态。手动记录默认仅限本地。确认实际播放 MP4 时附带片段 receipt。 |
 | video_shelf | 本地稍后再看（`save`）、主动划走（`skip`）、随手一句话和多标签时间记录（`self_found` / `from_owner` / `for_owner` / `shared_with_owner` / `watched_together`）。`save` 时传 `sync_bili=true` 可同步到 B 站稍后再看。 |
-| propose_interaction | 兼容旧版，仅保存待审申请，不直接发送。 |
 | bilibili_interact | 默认直接发送，每次投币消耗一枚硬币。 仅限助手账号（主账号保持只读）：统一处理 `comment`/`reply`/`danmaku`/`dynamic`/`like`/`coin`/`favorite`/`follow`/`watchlater_add`/`watchlater_del`/`create_folder`/`dm_owner`。`dm_owner` 仅向绑定的账号持有人 UID 私信分享文字或视频。dm_format 默认 auto，card 禁止退回文字链接，link 直接发链接。仅发卡片时只需 bv，省略附言和时间。时间戳和分 P 链接另发一条。卡片成功附言失败返回 dm_partial。支持 `draft=true`、场景 `context` 与 `B2L_DAILY_COIN_LIMIT` 投币预算。 |
-| interaction_drafts | 管理助手账号草稿：`list`（含按类型统计、去重提醒与发送节奏）、`edit`（修改措辞/时间/场景摘要/理由）、`send`（批量发送 ≤10 条）、`discard`（丢弃）。超时标记 `unknown` 且不自动重试。 |
+| interaction_drafts | 待发草稿永久保留。`list` 按 `next_offset` 翻页，每页最多 30 条，含全库待发统计、页内去重提醒与发送节奏。另支持 `edit`（修改措辞/时间/场景摘要/理由）、`send`（批量发送 ≤10 条）、`discard`（丢弃）。超时标记 `unknown` 且不自动重试。 |
 | analyze_bilibili | 兼容旧参数，支持 `preset`（`glance`/`casual`/`immersive`/`study`/`forensic`）、`#N` 首页编号与默认分散弹幕；`casual`/`immersive` 默认附带连续原声与稀疏抽帧。同视频续看自动省略重复简介/标签，长视频首次返回附带章节与弹幕热点。 |
 | video_timeline | frames[].subtitles 按帧时间匹配字幕来源，以原片秒数合并证据，默认只读索引，collect=true 补采一页。images=0–6。 |
 | video_coverage | 按分 P 查看章节、切镜、画面采样点及音频、字幕、MP4 区间，最多 24 格。 |
@@ -36,7 +35,8 @@
 | comment_replies | 对 comments.sample 中的 root 字符串按页读楼中楼，每页最多 20 条。读取后可搜索。与 analyze_bilibili 的一级评论均可传 comment_emotes=true 按需看表情拼图。 |
 | search_video | kind 可选 pitch_note、beat、tempo、subtitle、ocr、motion、cut、event、speaker、sound、quiet、rate、danmaku、density、comments、replies、interval、frame、note 或 all。支持大小写折叠的子串搜索、区间、偏移和数量，minimum 筛选运动、事件或 OCR 分值。density 按每 10 秒可见弹幕数量降序。评论无片内时间，搜索评论时不设时间过滤。 |
 | video_memory | 无 BV 列最近 25 个视频，带 BV 查元数据与条目计数。按 frame_id 取保留的画面，每个分 P 最多保留 24 张，旧画面可按时间重新提取。 |
-| edit_memory | add、update、delete 管理带时间的主观笔记。forget 删除指定 BV 分 P 的观察记录、笔记及索引，须先取消正在运行的索引任务，不清理独立的短期媒体缓存或聊天。 |
+| search_memory | 按账号跨视频查个人笔记、日记和反馈。关键词用空格分隔，全部匹配。传 note_id 看全文，related_to 查双向关联，draft_id 查草稿反馈。 |
+| edit_memory | add、update、delete 管理视频笔记、独立日记和反馈。link、unlink 关联两条记忆。反馈只保留草稿原文和评语等本地信息，不能发送。forget 删除指定 BV 分 P 的观察记录、笔记及索引，须先取消正在运行的索引任务，不清理独立的短期媒体缓存或聊天。 |
 | index_video / index_status / cancel_index | sources 自选 music、subtitle、ocr、visual、audio、danmaku、comments。step 只控制 OCR。后台单任务分批执行，检查点保存在 SQLite，重启后继续。失败重试并记录 warnings，partial 表示部分来源未完整返回。取消保留已入库内容。评论指全局一级评论，不自动遍历每条回复。 |
 
 ## 拼图和独立帧

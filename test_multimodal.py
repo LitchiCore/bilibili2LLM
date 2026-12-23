@@ -102,7 +102,7 @@ class MediaTest(unittest.TestCase):
                          dict(media="mp4",fps=61),dict(media="frames",width=1920),dict(media="av",fps=60)]:
                 self.assertTrue(rpc("tools/call",name="read_bilibili_media",arguments=dict(bv="BV18sGgzFEz1",**args))["isError"])
             self.assertEqual(worker.await_count,4)
-        for name in ("my_bilibili","bilibili_home","propose_interaction","gemini_bilibili","edit_memory","read_bilibili_media"):
+        for name in ("my_bilibili","bilibili_home","bilibili_interact","interaction_drafts","search_memory","gemini_bilibili","edit_memory","read_bilibili_media"):
             self.assertTrue(rpc("tools/call",name=name,arguments={})["isError"])
         self.assertEqual(c.post("/token",data=refresh|dict(client_id=a.CLIENT,refresh_token=renewed["refresh_token"])).status_code,400)
         with patch.dict(a.CLIENTS,{a.CLIENT:a.REDIR},clear=True):
@@ -162,6 +162,54 @@ class MediaTest(unittest.TestCase):
             self.assertFalse(result.get("isError"),result)
             job=worker.return_value.__aenter__.return_value.post.call_args.kwargs["json"]
             self.assertEqual((job["account"],job["kind"]),("assistant","execute"))
+
+    def test_notebook_and_drafts(self):
+        import httpx
+        a,c=self.auth,self.client
+        a.put("access","book-read",300,**a.CLAIMS)
+        a.put("access","book-write",300,**a.SOCIAL)
+        def rpc(method,token="book-write",**params):
+            headers={"Authorization":"Bearer "+token,"Accept":"application/json, text/event-stream"}
+            return c.post("/mcp",headers=headers,json=dict(jsonrpc="2.0",id=1,method=method,params=params)).json()["result"]
+        def call(name,token="book-write",**args):
+            return rpc("tools/call",token,name=name,arguments=args)
+        def ok(name,token="book-write",**args):
+            r=call(name,token,**args)
+            self.assertFalse(r.get("isError"),r)
+            return json.loads(r["content"][0]["text"])
+        catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
+        self.assertNotIn("propose_interaction",catalog)
+        self.assertTrue(catalog["search_memory"]["annotations"]["readOnlyHint"])
+        self.assertIn("account",catalog["search_memory"]["inputSchema"]["properties"])
+        with patch.object(self.server.httpx,"AsyncClient") as worker:
+            post=worker.return_value.__aenter__.return_value.post
+            bv="BV1GJ411x7h7"
+            i="abc0123456789def"
+            args=dict(account="assistant",action="add",kind="feedback",draft_id=i)
+            self.assertTrue(call("propose_interaction",action="like",bv=bv,reason="ok")["isError"])
+            self.assertTrue(call("interaction_drafts",account="owner")["isError"])
+            self.assertTrue(call("edit_memory","book-read",**args)["isError"])
+            self.assertTrue(call("edit_memory",**dict(args,account="owner"))["isError"])
+            diary=ok("edit_memory",account="assistant",action="add",kind="diary",text="只想记下来")["note_id"]
+            self.assertFalse(ok("search_memory","book-read",account="owner",keyword="只想记")["hits"])
+            post.assert_not_called()
+            post.return_value=httpx.Response(200,json=dict(drafts=[]))
+            ok("interaction_drafts",limit=2,offset=4)
+            job=post.call_args.kwargs["json"]
+            self.assertEqual((job["kind"],job["limit"],job["offset"]),("list_drafts",2,4))
+            ok("bilibili_interact",action="like",bv=bv,draft=True)
+            self.assertEqual(post.call_args.kwargs["json"]["kind"],"draft")
+            post.return_value=httpx.Response(200,json=dict(action="danmaku",bv=bv,page=2,time_seconds=12,message="草稿原文"))
+            note=ok("edit_memory",**args)["note_id"]
+            self.assertEqual(post.call_args.kwargs["json"]["kind"],"draft_snapshot")
+            def edit(action,**kw):return ok("edit_memory",account="assistant",action=action,note_id=note,**kw)
+            edit("update",lesson="别抢台词",decision="仅练习")
+            edit("link",related_id=diary)
+            item=ok("search_memory","book-read",account="assistant",draft_id=i,note_id=note)["hits"][0]
+            self.assertEqual((item["original"],item["page"],item["start"],item["related_ids"]),("草稿原文",2,12,[diary]))
+            self.assertEqual(post.await_count,3)
+            ok("edit_memory",account="assistant",action="forget",video=bv,page=2)
+            ok("edit_memory",account="assistant",action="delete",note_id=diary)
 
     def test_emote_permissions(self):
         import httpx

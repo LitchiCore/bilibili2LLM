@@ -67,6 +67,71 @@ class Isolated(unittest.TestCase):
         self.assertEqual(lib.history(v,0),{})
         self.assertFalse(lib.search(v,"all","",0,0,5,0)["hits"])
 
+    def test_cross_video_writing(self):
+        import memories,profiles
+        def search(**kw):return memories.search(lib.db.current(),**kw)
+        vs=[]
+        for part in (1,2):
+            bv=("BV18sGgzFEz1","BV1GJ411x7h7")[part-1]
+            v=lib.key(bv,part)
+            vs.append(v)
+            lib.record(dict(bvid=bv,page=part,title="有趣的演奏",duration=60,range=[0,1],frames=[]),dict(mode="ocr"))
+            lib.edit(v,"add",0,f"电子乐器 Wave 像鸭子{part}",part,4)
+        hit=search(keyword="演奏 电子乐器 wAvE",limit=1)
+        self.assertEqual(hit["next_offset"],1)
+        self.assertNotEqual(hit["hits"][0]["bv"],search(keyword="鸭子",offset=1)["hits"][0]["bv"])
+        self.assertEqual(len(search(keyword="鸭")["hits"]),2)
+        self.assertFalse(search(keyword='a"b OR 1=1')["hits"])
+        note=hit["hits"][0]["note_id"]
+        lib.edit(None,"update",note,"就是喜欢",None,None)
+        self.assertEqual(search(keyword="就是喜欢")["hits"][0]["start"],2)
+        self.assertEqual(len(search(keyword="电子乐器")["hits"]),1)
+        diary=lib.edit(None,"add",0,'喜欢 "x" 研究无用的事',None,None,kind="diary")["note_id"]
+        self.assertEqual(search(keyword='"x"')["hits"][0]["note_id"],diary)
+        for op,expected in (("link",True),("link",False),("unlink",True),("link",True)):
+            self.assertEqual(lib.edit(None,op,diary,None,None,None,related_id=note)["changed"],expected)
+        self.assertEqual(search(related_to=note)["hits"][0]["note_id"],diary)
+        self.assertEqual(search(note_id=diary)["hits"][0]["related_ids"],[note])
+        with self.assertRaises(ValueError):lib.edit(None,"link",note,None,None,None,related_id=note)
+        with self.assertRaises(ValueError):lib.edit(vs[0],"delete",note,"",0,0)
+        token=profiles.active.set("assistant")
+        try:
+            self.assertFalse(search(keyword="就是喜欢")["hits"])
+            with self.assertRaises(ValueError):lib.edit(None,"delete",diary,None,None,None)
+        finally:profiles.active.reset(token)
+        for v in vs:lib.edit(v,"forget",0,"",0,0)
+        self.assertFalse(search(keyword="电子乐器")["hits"])
+        self.assertEqual(search(note_id=diary)["hits"][0]["related_ids"],[])
+        lib.edit(None,"delete",diary,None,None,None)
+        self.assertFalse(search(note_id=diary)["hits"])
+
+    def test_feedback(self):
+        import memories
+        i=lib.edit(None,"add",0,"初稿",None,None,kind="feedback",channel="comment",assessment="再短一点")["note_id"]
+        lib.edit(None,"update",i,None,None,None,revised="短稿",decision="留着",lesson="不用解释梗")
+        with self.assertRaises(ValueError):lib.edit(None,"update",i,"改原文",None,None)
+        out=memories.search(lib.db.current(),keyword="一点 不用解释",note_id=i)["hits"][0]
+        self.assertEqual([out[k] for k in ("original","revised","assessment","decision","lesson")],
+                         ["初稿","短稿","再短一点","留着","不用解释梗"])
+        lib.edit(None,"delete",i,None,None,None)
+        self.assertFalse(memories.search(lib.db.current(),keyword="不用解释")["hits"])
+
+    def test_legacy_memory_upgrade(self):
+        import sqlite3,memories
+        from contextlib import closing
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory=sqlite3.Row
+            db.executescript(lib.SCHEMA)
+            db.execute("INSERT INTO videos(v,title) VALUES('BV18sGgzFEz1:1','test')")
+            for kind in ("note","subtitle"):
+                db.execute("INSERT INTO entries(v,kind,body,folded,detail) VALUES('BV18sGgzFEz1:1',?,'旧笔记','旧笔记','null')",(kind,))
+            memories.setup(db)
+            memories.setup(db)
+            self.assertEqual([r["note_id"] for r in memories.search(db,keyword="旧笔记")["hits"]],[1])
+            with db:db.execute("DELETE FROM videos")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_fts'").fetchone():
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0],0)
+
     def test_media_coverage(self):
         import timeline
         bv="BV18sGgzFEz1"

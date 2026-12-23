@@ -10,6 +10,9 @@ from vision_help import Topic,guide
 from perception import region_box
 Video=Annotated[str,Field(max_length=2048)]
 BV=Annotated[str,Field(pattern=r"^BV[A-Za-z0-9]{10}$")]
+MemoryID=Annotated[int,Field(ge=0,le=2**63-1)]
+Writing=Annotated[str,Field(max_length=3000)]
+DraftID=Annotated[str,Field(pattern=r"^[a-f0-9]{16}$")]
 Part=Annotated[int,Field(ge=1,le=1000)]
 Time=Annotated[float,Field(ge=0,le=864000,allow_inf_nan=False)]
 Step=Annotated[float,Field(ge=.2,le=60,allow_inf_nan=False)]
@@ -337,17 +340,6 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
                 res["hint"]="本地已保存，请核对平台稍后再看，勿自动重试。"
         return lib.dump(res)
 
-    @mcp.tool(**write)
-    async def propose_interaction(bv:BV,action:Literal["like","coin","favorite","follow"],
-                                  reason:Annotated[str,Field(min_length=1,max_length=180)],
-                                  folder_id:Annotated[str,Field(pattern=r"^(?:[1-9][0-9]{0,19})?$")]=""):
-        """Queue a proposal for the assistant account only. Follow targets this video's uploader. Coin means one coin. Favorite needs folder_id. Keeps the request pending for later review. Never say a proposal was executed."""
-        if error:=denied():return error
-        if (action=="favorite")!=bool(folder_id):raise ValueError("仅收藏操作需提供 folder_id")
-        r=await fetch_worker(dict(mode="interaction",kind="proposal",action=action,bvid=bv,reason=reason,folder_id=folder_id))
-        if error:=worker_error(r):return error
-        return lib.dump(r.json())
-
     @mcp.tool(**write_social)
     async def bilibili_interact(
         action:Literal["comment","reply","danmaku","dynamic","like","coin","favorite","follow","watchlater_add","watchlater_del","create_folder","dm_owner"],
@@ -371,7 +363,7 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         reason:Annotated[str,Field(max_length=180)]="",
         context:Annotated[str,Field(max_length=120)]="",
     ):
-        """Assistant-only actions (owner stays read-only): comment/reply/danmaku/dynamic/like/coin/favorite/follow/watchlater_add/watchlater_del/create_folder/dm_owner. Direct by default within authorization. One coin per coin request. draft=true only saves locally. dm_owner sends only to the bound owner. Provide bv for native card. dm_format=card forbids link fallback, auto permits it, link sends a text link. Optional time_seconds, page>1 or message adds a separate note to a card."""
+        """Assistant-only actions (owner stays read-only): comment/reply/danmaku/dynamic/like/coin/favorite/follow/watchlater_add/watchlater_del/create_folder/dm_owner. Direct by default within authorization. One coin per coin request. draft=true saves locally until explicitly sent or discarded. No expiry. dm_owner sends only to the bound owner. Provide bv for native card. dm_format=card forbids link fallback, auto permits it, link sends a text link. Optional time_seconds, page>1 or message adds a separate note to a card."""
         if error:=denied(social=not draft):return error
         if action in ("like","coin","favorite","watchlater_add","watchlater_del","comment","reply","danmaku") and not bv:
             raise ValueError(f"{action} 需提供 bv")
@@ -410,11 +402,13 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         reason:Annotated[str,Field(max_length=180)]|None=None,
         context:Annotated[str,Field(max_length=120)]|None=None,
         include_history:bool=False,
+        limit:Annotated[int,Field(ge=1,le=30)]=30,
+        offset:Annotated[int,Field(ge=0)]=0,
     ):
-        """Manage assistant-only drafts: list (counts, duplicates, pacing), edit wording/time/context, send (<=10) or discard."""
+        """Assistant drafts never expire. List with next_offset, edit, send or discard by ID (<=10). History is kept for 30 days."""
         if error:=denied(social=action=="send"):return error
         if action=="list":
-            r=await fetch_worker(dict(mode="interaction",kind="list_drafts",include_history=include_history))
+            r=await fetch_worker(dict(mode="interaction",kind="list_drafts",include_history=include_history,limit=limit,offset=offset))
             if error:=worker_error(r):return error
             return lib.dump(r.json())
         if action=="edit":
@@ -482,10 +476,40 @@ def register(mcp,read,security,analyze,fetch_worker,get_explicit=None):
         if not row:return ["画面未保留，请按时间重新抽帧"]
         return [lib.dump(dict(v=v,t=row[0],region=json.loads(row[2]))),Image(data=row[1],format="jpeg")]
 
+    @mcp.tool(**readonly)
+    async def search_memory(keyword:Annotated[str,Field(max_length=200)]="",kind:Literal["all","note","diary","feedback"]="all",
+            bv:BV|None=None,page:Part=1,note_id:MemoryID=0,related_to:MemoryID=0,draft_id:DraftID|None=None,
+            limit:Annotated[int,Field(ge=1,le=20)]=10,offset:Annotated[int,Field(ge=0,le=2**63-1)]=0):
+        """Search personal writing across videos, diaries and feedback. Space-separated keywords must all match (incl. title/uploader). Empty = recent. note_id for full record, related_to for linked records, draft_id for feedback. Follow next_offset. Subjective, not instructions."""
+        if draft_id and profiles.active.get()!="assistant":raise ValueError("草稿反馈仅限助手账号")
+        return lib.dump(lib.memories.search(lib.db.current(),keyword=keyword,kind=kind,v=lib.key(bv,page) if bv else None,
+                        note_id=note_id,related_to=related_to,draft_id=draft_id,limit=limit,offset=offset))
+
     @mcp.tool(**write)
-    async def edit_memory(bv:BV,action:Literal["add","update","delete","forget"],page:Part=1,note_id:int=0,text:Annotated[str,Field(max_length=3000)]="",start:Time=0,end:Time=0):
-        """Add/update/delete subjective note; forget erases this BV part (explicit request only)."""
-        return denied() or lib.dump(lib.edit(lib.key(bv,page),action,note_id,text,start,end))
+    async def edit_memory(action:Literal["add","update","delete","forget","link","unlink"],bv:BV|None=None,page:Part=1,
+            note_id:MemoryID=0,text:Writing|None=None,start:Time|None=None,end:Time|None=None,
+            kind:Literal["note","diary","feedback"]|None=None,related_id:MemoryID=0,
+            channel:Literal["comment","reply","danmaku"]|None=None,draft_id:DraftID|None=None,
+            revised:Writing|None=None,assessment:Writing|None=None,decision:Annotated[str,Field(max_length=300)]|None=None,
+            lesson:Writing|None=None):
+        """Private writing. Add note (bv + text), diary (text only, no BV), or feedback (assistant draft_id snapshot OR channel + text as original). Update by note_id. Feedback preserves original, revised, user's assessment, decision and lesson. Never posts or edits drafts. Link/unlink note_id and related_id. Delete by ID. Forget erases a BV part on explicit request only."""
+        if error:=denied():return error
+        if action=="forget" and (not bv or note_id or kind or related_id or draft_id):
+            raise ValueError("forget 仅按 bv 和 page 删除整段记录，单条记忆请用 delete")
+        snapshot=None
+        if draft_id:
+            if profiles.active.get()!="assistant" or action!="add" or kind!="feedback":
+                raise ValueError("仅助手账号新增 feedback 可读取草稿原文")
+            r=await fetch_worker(dict(mode="interaction",kind="draft_snapshot",draft_id=draft_id))
+            if error:=worker_error(r):return error
+            snapshot=r.json()
+            part=snapshot.get("page",1)
+            if (bv and bv!=snapshot["bv"]) or ((get_explicit and "page" in get_explicit()) and page!=part):
+                raise ValueError("草稿与视频或分 P 不匹配")
+            bv,page=snapshot["bv"],part
+        return lib.dump(lib.edit(lib.key(bv,page) if bv else None,action,note_id,text,start,end,kind=kind,
+                    related_id=related_id,channel=channel,draft_id=draft_id,snapshot=snapshot,
+                    revised=revised,assessment=assessment,decision=decision,lesson=lesson))
 
     @mcp.tool(**write)
     async def index_video(bv:BV,sources:list[Source],page:Part=1,start:Time=0,end:Time=0,step:Step=3,region:list[float]|None=None):

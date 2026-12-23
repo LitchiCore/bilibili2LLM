@@ -102,11 +102,13 @@ Windows 上运行 `pythonw login.pyw my-ssh-alias assistant-card`，用助手账
 新版 `memory:write` 授权页会明确列出对外互动能力。只有在该页完成授权的连接才能直接发送。旧授权刷新后仍然保留原权限。若 ChatGPT 提示连接过期，请在设置中的插件详情页找到原账号，选择「重新连接」，在本人域名核对权限后登录。更新工具后点「刷新工具」。B 站扫码仅用于恢复 B 站登录。
 
 - `bilibili_interact` 限助手账号，默认直接执行。支持评论、回复、弹幕、动态、点赞、投币、收藏、关注、收藏夹和稍后再看。`dm_owner` 只发给绑定的账号持有人。请遵守平台规则，仅在你授权的范围内使用。
-- `draft=true` 暂存 24 小时。`interaction_drafts` 可列出、编辑、丢弃或发送指定草稿。旧 `propose_interaction` 继续只生成待审申请，原四种动作仍可通过 `review.ps1` 审核。记录存于 `/var/lib/vision-media/review.sqlite`，访问时清理 30 天前的记录。
+- 直接互动沿用原账号和权限。传 `draft=true` 时只存本地，待发草稿无期限，按 `interaction_drafts` 返回的 `next_offset` 翻页。发送或丢弃须指定 ID。旧审核工具和本地审核脚本已移除，旧调用不会转为直接发送。
+- 草稿库沿用 `/var/lib/vision-media/review.sqlite`。原 `pending` 保留为草稿，已过期或已处理记录不恢复。访问时清理超过 30 天的非待发记录。发送结果不明时先核实，勿重复发送。
+- 小本本复用 API 账号各自的 SQLite 库，首次启动自动为已有主观笔记建立 FTS5 trigram 索引。短词或 SQLite 缺少该分词器时用子串匹配。日记与反馈也在本地持久保存。升级时一起更新 `memories.py` 和 `library.py`。工具列表变化后刷新客户端。
 - `video_shelf` 默认只保存本地记录。助手使用 `save` 并显式指定 `sync_bili=true` 时才同步到平台稍后再看。观看历史由独立配置决定。
 - `unknown` 表示结果未知，核对平台记录后再决定是否继续。私信视频卡片已发送、附言失败时，只补文字。
 
-可在 `/etc/vision/interactions.env` 中调整以下默认值，修改后重启 bilibili2LLM-media。各开关可设为 0，投币预算为 0 时拒绝投币。命令行人工审核如需相同的自定义预算，请在启动时传入同名环境变量。
+可在 `/etc/vision/interactions.env` 中调整以下默认值，修改后重启 bilibili2LLM-media。各开关可设为 0，投币预算为 0 时拒绝投币。
 
 ```ini
 B2L_DAILY_COIN_LIMIT=2
@@ -155,7 +157,7 @@ sudo -u vision-media env VISION_GPU_TEST=1 .venv/bin/python -B -m unittest -v te
 sudo .venv/bin/python check.py --public --media --adaptive
 ```
 
-双账号环境可用 `--experience` 检查推荐拼图、按编号打开视频、书架、音画预设及续看上下文。`--media` 也验证 4 秒两帧的完整音轨和显式分页。测试不发送平台互动。
+双账号环境用 `--public --notebook` 检查记忆检索、帮助和工具目录。额外加 `--write` 可检查草稿分页，仅查询，不发送。用 `--experience` 检查推荐拼图、按编号打开视频、书架、音画预设及续看上下文。`--media` 也验证 4 秒两帧的完整音轨和显式分页。测试不发送平台互动。
 
 双账号配置完成后可加 `--accounts` 验证两侧登录、默认推荐、公开动态配图、长视频分段和本地进度。测试会在助手观察库留下样本位置，不会发送互动请求。
 

@@ -620,7 +620,7 @@ def my_bilibili_feed(job,folder,hits):
         if job["mode"]=="interaction":
             if profiles.active.get()!="assistant":raise Problem("permission_denied","写入与互动仅限独立助手账号，主账号保持只读。")
             import interactions
-            ikind=job.get("kind","proposal")
+            ikind=job.get("kind")
             creds=profiles.credentials("assistant")
             def resolve_owner_uid():
                 uid=profiles.owner_uid()
@@ -637,18 +637,21 @@ def my_bilibili_feed(job,folder,hits):
                         pass
                 raise Problem("owner_uid_missing","未绑定账号持有人 UID，请在服务器设置 B2L_OWNER_UID 或重新扫码绑定助手账号。")
             try:
+                if ikind=="draft_snapshot":
+                    return interactions.draft_snapshot(int(mid),job.get("draft_id",""))
                 if ikind=="list_drafts":
-                    return interactions.list_drafts(int(mid),include_history=bool(job.get("include_history")))
+                    return interactions.list_drafts(int(mid),include_history=bool(job.get("include_history")),
+                                                    limit=job.get("limit",30),offset=job.get("offset",0))
                 if ikind=="edit_draft":
                     return interactions.edit_draft(int(mid),job.get("draft_id",""),
                         message=job.get("message"),text=job.get("text"),
                         time_seconds=job.get("time_seconds"),reason=job.get("reason"),context=job.get("context"))
                 if ikind=="discard_drafts":
                     return interactions.discard_drafts(int(mid),job.get("draft_ids") or [])
-                if ikind in ("proposal","draft"):
+                if ikind=="draft":
                     ouid=resolve_owner_uid() if job.get("action")=="dm_owner" else None
                     data=interactions.build_action(client,job,int(mid),owner_uid=ouid)
-                    return interactions.enqueue(data,job.get("reason",""),int(mid))|{"draft":True}
+                    return interactions.enqueue(data,job.get("reason",""),int(mid))
                 if ikind in ("execute","send_drafts"):
                     if ikind=="execute" and not interactions.direct_allowed(job.get("action","")):
                         raise Problem("draft_only_policy",f"当前策略禁止直接执行 {job.get('action')}，请改传 draft=true 保存草稿。")

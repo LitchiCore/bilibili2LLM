@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 import struct
 import httpx
 import dash
-import interactions as review
+from contextlib import closing
+import interactions as ix
 import media
 import profiles
 
@@ -20,7 +21,7 @@ class Accounts(unittest.TestCase):
         self.item=dict(bvid=self.job["bvid"],owner=dict(mid=234,name="test"),title="video",aid=1234)
         self.nav=dict(isLogin=True,mid=123,uname="assistant")
         def get(url,**kw):
-            return httpx.Response(200,json=dict(code=0,data=self.nav if url.endswith("/nav") else self.item))
+            return httpx.Response(200,request=httpx.Request("GET",url),json=dict(code=0,data=self.nav if url.endswith("/nav") else self.item))
         self.client.get.side_effect=get
 
     def test_isolation(self):
@@ -88,41 +89,92 @@ class Accounts(unittest.TestCase):
         self.assertEqual(error.exception.data["error"],"account_mismatch")
 
     def enqueue(self):
-        data=review.proposal(self.client,self.job,123)
-        return review.enqueue(data,"reason",123)["id"]
+        data=ix.build_action(self.client,self.job,123)
+        return ix.enqueue(data,"reason",123)["id"]
 
-    def test_pending(self):
-        i=self.enqueue()
-        self.assertEqual(i,self.enqueue())
-        self.assertEqual(review.review(i,self.client,self.creds,lambda row:"yes"),"unchanged")
-        self.assertEqual(review.review(i,self.client,self.creds,lambda row:"reject "+i),"rejected")
+    def test_durable(self):
+        now=1700000000
+        with patch("interactions.time.time",return_value=now):
+            i=self.enqueue()
+        for days in (1,31,365):
+            with patch("interactions.time.time",return_value=now+days*86400):
+                page=ix.list_drafts(123)
+                self.assertEqual(page["pending_total"],1)
+                self.assertEqual(page["drafts"][0]["created"],now)
+                self.assertIsNone(page["expires_in_hours"])
+                self.assertEqual(i,self.enqueue())
+                self.assertEqual(ix.edit_draft(123,i,reason="changed")["reason"],"changed")
         self.client.post.assert_not_called()
-        with self.assertRaises(ValueError):review.review(i,self.client,self.creds,lambda row:"approve "+i)
 
     def test_single_use(self):
-        i=self.enqueue()
+        with patch("interactions.time.time",return_value=1000000):
+            i=self.enqueue()
         self.client.post.return_value=httpx.Response(200,json=dict(code=0),request=httpx.Request("POST","https://example.test"))
-        self.assertEqual(review.review(i,self.client,self.creds,lambda row:"approve "+i),"sent")
-        with self.assertRaises(ValueError):review.review(i,self.client,self.creds,lambda row:"approve "+i)
+        r=ix.send_drafts(self.client,self.creds,123,[i,i])
+        self.assertEqual([item["state"] for item in r["results"]],["sent","skipped"])
         self.client.post.assert_called_once()
         self.assertEqual(self.client.post.call_args.kwargs["data"]["multiply"],1)
+        self.assertEqual(ix.list_drafts(123,True)["drafts"][0]["state"],"sent")
 
-    def test_expired_changed(self):
-        i=self.enqueue()
-        self.item["aid"]+=1
-        with self.assertRaises(ValueError):review.review(i,self.client,self.creds,lambda row:"approve "+i)
-        self.item["aid"]-=1
-        with patch("interactions.time.time",return_value=2**33), self.assertRaises(ValueError):
-            review.review(i,self.client,self.creds,lambda row:"approve "+i)
-        self.client.post.assert_not_called()
+    def test_draft_pages_and_cleanup(self):
+        ids=[ix.enqueue(dict(action="comment",message=str(n)),"",123)["id"] for n in range(37)]
+        a=ix.list_drafts(123)
+        b=ix.list_drafts(123,offset=a["next_offset"])
+        self.assertEqual(a["pending_counts"],{"comment":37})
+        self.assertEqual([r["id"] for r in a["drafts"]+b["drafts"]],ids[::-1])
+        self.assertEqual((b["next_offset"],b["returned"]),(None,7))
+        self.assertEqual(ix.list_drafts(321)["returned"],0)
+        self.assertEqual(ix.discard_drafts(321,ids[:1])["discarded"],0)
+        self.assertEqual(ix.discard_drafts(123,ids)["discarded"],10)
+        with closing(ix.connect()) as db:
+            db.execute("UPDATE requests SET state='expired' WHERE id=?",(ids[-1],))
+        self.assertEqual(ix.list_drafts(123)["pending_total"],26)
+        with patch("interactions.time.time",return_value=2**33):
+            self.assertEqual(ix.list_drafts(123,True)["returned"],26)
+            self.assertEqual(ix.list_drafts(123)["pending_total"],26)
+
+    def test_draft_snapshot(self):
+        data=dict(action="danmaku",bv=self.job["bvid"],page=2,time_seconds=2,message="original",cid=999)
+        i=ix.enqueue(data,"",123)["id"]
+        snapshot=ix.draft_snapshot(123,i)
+        self.assertNotIn("cid",snapshot)
+        with self.assertRaises(ValueError):ix.draft_snapshot(321,i)
+        ix.edit_draft(123,i,message="new")
+        self.assertEqual(snapshot["message"],"original")
+        ix.discard_drafts(123,[i])
+        with self.assertRaises(ValueError):ix.draft_snapshot(123,i)
+        private=ix.enqueue(dict(action="dm_owner",message="secret"),"",123)["id"]
+        with self.assertRaises(ValueError):ix.draft_snapshot(123,private)
+
+    def test_removed_approval_fails_closed(self):
+        profiles.save_login("assistant",123,"test-sess","test-csrf",1)
+        with patch.object(media.httpx,"Client") as client:
+            client.return_value.__enter__.return_value=self.client
+            for args in ({"kind":"proposal"},{}):
+                with self.assertRaises(media.Problem):
+                    media.process(dict(mode="interaction",account="assistant",**self.job,**args),profiles.ROOT)
+            self.assertEqual(ix.list_drafts(123)["pending_total"],0)
+            self.client.post.assert_not_called()
 
     def test_timeout_never_replays(self):
         i=self.enqueue()
         self.client.post.side_effect=httpx.ReadTimeout("lost")
-        with self.assertRaises(httpx.ReadTimeout):review.review(i,self.client,self.creds,lambda row:"approve "+i)
-        self.assertEqual(review.pending(123)[0]["state"],"unknown")
-        with self.assertRaises(ValueError):review.review(i,self.client,self.creds,lambda row:"approve "+i)
+        rows=ix.send_drafts(self.client,self.creds,123,[i,i])["results"]
+        self.assertEqual([r["state"] for r in rows],["unknown","skipped"])
+        self.assertEqual(ix.list_drafts(123,True)["drafts"][0]["state"],"unknown")
         self.client.post.assert_called_once()
+
+    def test_likes_and_private_favorites(self):
+        self.assertTrue(all(ix.direct_allowed(a) for a in ("like","create_folder","favorite")))
+        folder=ix.build_action(self.client,dict(action="create_folder",title="test",private=True),123)
+        self.assertEqual(folder["privacy"],1)
+        self.client.get.side_effect=[httpx.Response(200,json=dict(code=0,data=self.item)),
+            httpx.Response(200,json=dict(code=0,data=dict(list=[dict(id=99,title="test")])))]
+        data=ix.build_action(self.client,dict(self.job,action="favorite",folder_id="99"),123)
+        self.assertEqual(ix.payload(data)[1]["add_media_ids"],"99")
+        with patch.dict("os.environ",B2L_DIRECT_LIGHT_ACTIONS="0"):
+            self.assertFalse(any(ix.direct_allowed(a) for a in ("like","create_folder","favorite")))
+        self.client.post.assert_not_called()
 
     def test_post(self):
         for link in ("123456","https://www.bilibili.com/opus/123456","https://t.bilibili.com/123456?foo=1"):
@@ -139,22 +191,21 @@ class Accounts(unittest.TestCase):
         self.assertEqual(media.canonical_info("[分享](https://www.bilibili.com/video/BV1GJ411x7h7?t=7305)"),("BV1GJ411x7h7",1,7305))
 
     def test_ambiguous_coin_counts_and_drafts_respect_policy(self):
-        data=review.proposal(self.client,self.job,123)
-        ident=review.enqueue(data,"later",123)["id"]
+        data=ix.build_action(self.client,self.job,123)
+        ident=ix.enqueue(data,"later",123)["id"]
         self.client.post.side_effect=httpx.ReadTimeout("lost")
         with patch.dict("os.environ",B2L_DAILY_COIN_LIMIT="1"):
-            first=review.execute_direct(self.client,self.creds,data,"",123)
+            first=ix.execute_direct(self.client,self.creds,data,"",123)
             self.assertEqual(first["error"],"write_ambiguous")
-            batch=review.send_drafts(self.client,self.creds,123,[ident])
+            batch=ix.send_drafts(self.client,self.creds,123,[ident])
             self.assertEqual(batch["results"][0]["error"],"coin_budget_exceeded")
-            with self.assertRaises(ValueError):
-                review.review(ident,self.client,self.creds,lambda _:"approve "+ident)
+            self.assertEqual(ix.list_drafts(123)["pending_total"],1)
         self.client.post.assert_called_once()
-        dm=review.enqueue(dict(action="dm_owner",receiver_uid=789,message="test"),"",123)["id"]
-        out=review.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:456)
+        dm=ix.enqueue(dict(action="dm_owner",receiver_uid=789,message="test"),"",123)["id"]
+        out=ix.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:456)
         self.assertEqual(out["results"][0]["error"],"owner_mismatch")
         with patch.dict("os.environ",B2L_AUTO_DM_OWNER="0"):
-            out=review.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:789)
+            out=ix.send_drafts(self.client,self.creds,123,[dm],resolve_owner=lambda:789)
             self.assertEqual(out["results"][0]["error"],"disabled_action")
         self.client.post.assert_called_once()
 

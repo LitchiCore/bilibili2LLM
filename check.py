@@ -56,6 +56,32 @@ print(rpc("initialize",protocolVersion="2025-11-25",capabilities={},clientInfo=d
 print([t["name"] for t in rpc("tools/list")["tools"]])
 def call(name,**kw):return rpc("tools/call",name=name,arguments=kw)["content"]
 import json,time
+if "--notebook" in sys.argv:
+    catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
+    assert "propose_interaction" not in catalog
+    assert {"search_memory","edit_memory","bilibili_interact","interaction_drafts"}<=catalog.keys()
+    assert catalog["search_memory"]["annotations"]["readOnlyHint"]
+    assert "draft_id" in catalog["edit_memory"]["inputSchema"]["properties"]
+    assert "search_memory" in call("vision_help",topic="memory")[0]["text"]
+    def inspect(name,**args):
+        response=rpc("tools/call",name=name,arguments=args)
+        assert not response.get("isError"),name
+        return json.loads(response["content"][0]["text"])
+    for account in ("assistant","owner"):
+        data=inspect("search_memory",account=account,limit=2)
+        for row in data["hits"]:
+            item=inspect("search_memory",account=account,note_id=row["note_id"])["hits"][0]
+            assert item["kind"]==row["kind"]
+    assert rpc("tools/call",name="propose_interaction",arguments={}).get("isError")
+    print("notebook + catalog + legacy tool rejection PASS")
+    if "--write" in sys.argv:
+        first=inspect("interaction_drafts",action="list",limit=10)
+        assert first["retention"]=="until_sent_or_discarded" and first["expires_in_hours"] is None
+        if first["next_offset"] is not None:
+            second=inspect("interaction_drafts",action="list",limit=10,offset=first["next_offset"])
+            assert not {r["id"] for r in first["drafts"]}.intersection(r["id"] for r in second["drafts"])
+        print("permanent draft listing PASS")
+    sys.exit(0)
 if "--emotes" in sys.argv:
     catalog={t["name"]:t for t in rpc("tools/list")["tools"]}
     assert "bilibili_emotes" in catalog
@@ -108,7 +134,8 @@ if "--experience" in sys.argv:
         assert not data.get("index_error")
         return data,[x["type"] for x in blocks]
     names={t["name"] for t in rpc("tools/list")["tools"]}
-    assert {"video_shelf","bilibili_interact","interaction_drafts","propose_interaction"}<=names
+    assert {"video_shelf","bilibili_interact","interaction_drafts"}<=names
+    assert "propose_interaction" not in names
     home,blocks=inspect_tool("bilibili_home",account="assistant",limit=8)
     assert home["items"] and "image" in blocks
     batch=home["batch_id"]
