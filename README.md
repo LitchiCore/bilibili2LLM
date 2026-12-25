@@ -2,7 +2,7 @@
 
 **让支持 MCP 的模型按需看画面、听原声，读懂 B 站视频与动态。**
 
-[部署指南](DEPLOY.md) · [工具列表](TOOLS.md) · [给模型的操作手册](GUIDE.md) · [测试记录](TEST-REPORT.md) · [MIT](LICENSE)
+[部署指南](DEPLOY.md) · [工具列表](TOOLS.md) · [给模型的操作手册](GUIDE.md) · [测试记录](TEST-REPORT.md) · [MITNC-1.0](LICENSE)
 
 bilibili2LLM 是面向单用户的自托管 MCP 服务。给它一个 BV 号或视频链接，模型可以选择片段、分辨率和采样方式，读取带时间戳的图片、原声、字幕、弹幕和评论。可为助手单独扫码，在独立账号和观察库中浏览推荐、看动态配图和保存本地进度。可选开启助手账号的 [B 站观看历史同步](DEPLOY.md#progress-sync)，主账号始终只读。
 
@@ -86,4 +86,6 @@ python3 -B -m unittest test_experience
 
 ## 许可
 
-本项目源码采用 [MIT License](LICENSE)。第三方依赖、安装时下载的模型及平台内容各自遵循其原有许可和使用条件。
+本项目原创源码采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。该许可允许未被排除的用户商用、修改和分发，排除 Anthropic 及第 2 条定义的其他主体。再分发时须保留许可声明和排除条款。
+
+第三方依赖、安装时下载的模型及平台内容各自遵循其原有许可和使用条件。
