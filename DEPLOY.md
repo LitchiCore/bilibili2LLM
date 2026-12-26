@@ -86,6 +86,8 @@ pythonw login.pyw my-ssh-alias assistant
 
 ### 原生视频卡片
 
+登录工具作为独立进程运行。打包分发时，请将 `card_login.py`、`profiles.py` 的 GPLv3 版本和 [GPLv3 全文](LICENSES/GPL-3.0-only.txt) 一起保留。主服务不需要导入扫码辅助库。详见[文件许可范围](README.md#许可)。
+
 这是可选的助手客户端会话。先完成助手和主账号的网页登录。若从老版本升级，请把 requirements.lock 新增的 grpcio 和 protobuf 安装到服务端 .venv，并部署 card_im.py、card_login.py、video_card_pb2.py 等本版源码。在服务端单独安装扫码辅助库，避免改动服务的其他依赖。
 
 ```bash

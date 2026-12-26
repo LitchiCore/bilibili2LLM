@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 LitchiCore
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0 OR GPL-3.0-only
 """Two local identities. Only the media process opens Bilibili sessions."""
 from contextvars import ContextVar
 from pathlib import Path

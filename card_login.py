@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 LitchiCore
+# SPDX-License-Identifier: GPL-3.0-only
 """Interactive assistant-only TV QR login for Bilibili native IM. Run as vision-media."""
 import asyncio
 import base64

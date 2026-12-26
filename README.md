@@ -86,6 +86,11 @@ python3 -B -m unittest test_experience
 
 ## 许可
 
-本项目原创源码采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。该许可允许未被排除的用户商用、修改和分发，排除 Anthropic 及第 2 条定义的其他主体。再分发时须保留许可声明和排除条款。
+除下列两个文件外，本项目原创源码采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。该许可允许未被排除的用户商用、修改和分发，排除 Anthropic 及第 2 条定义的其他主体。再分发时须保留许可声明和排除条款。
 
-第三方依赖、安装时下载的模型及平台内容各自遵循其原有许可和使用条件。
+可选的原生视频卡片登录工具单独运行，许可范围如下。
+
+- [card_login.py](card_login.py) 采用 [GPL-3.0-only](LICENSES/GPL-3.0-only.txt)，使用单独安装的 [bilibili-api-python 17.4.2](https://pypi.org/project/bilibili-api-python/17.4.2/)（GPL-3.0-or-later）。
+- [profiles.py](profiles.py) 由主服务与登录工具共用，可任选 [MITNC-1.0](LICENSE) 或 [GPL-3.0-only](LICENSES/GPL-3.0-only.txt)。随登录工具组合分发时选用 GPLv3，随主服务使用时可选 MITNC。
+
+MITNC 的排除条款不适用于按 GPLv3 取得的部分。分发登录工具时请保留版权与许可声明，附上 GPLv3 全文，并按 GPLv3 提供对应源码。第三方依赖、安装时下载的模型及平台内容各自遵循其原有许可和使用条件。
